@@ -3,15 +3,17 @@
   "private": true,
   "sideEffects": false,
   "type": "module",
+  "main": ".output/server/index.mjs",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
+    "start": "node .output/server/index.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
     "test": "node --test tests/*.test.cjs",
-    "electron:dev": "concurrently -k \"vite dev --port 5173\" \"wait-on http://localhost:5173 && electron .\"",
+    "electron:dev": "concurrently -k \"vite dev --port 5173\" \"wait-on http://localhost:5173 && electron electron/main.cjs\"",
     "dist:win": "npm run build && electron-builder --win --publish never",
     "dist:dir": "npm run build && electron-builder --dir --win --publish never",
     "electron:build": "npm run build && electron-builder --win --publish never"
@@ -99,8 +101,10 @@
   "version": "1.0.0",
   "description": "RSP MediBill — Medical Billing and Inventory Management Software",
   "author": "RSP Softwares <contact@rspsoftwares.com>",
-  "main": "electron/main.cjs",
   "build": {
+    "extraMetadata": {
+      "main": "electron/main.cjs"
+    },
     "appId": "com.rspsoftwares.medibill",
     "productName": "RSP MediBill",
     "copyright": "Copyright © 2026 RSP Softwares",
