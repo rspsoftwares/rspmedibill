@@ -7,6 +7,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ShieldCheck, Search } from "lucide-react";
 import { useStore, actions } from "@/lib/store";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 
 export const Route = createFileRoute("/_app/audit")({
   head: () => ({ meta: [{ title: "Audit Log · RSP Medical Billing" }] }),
@@ -53,31 +54,58 @@ function AuditPage() {
   }, [audit, q, action]);
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-          <ShieldCheck className="h-6 w-6 text-primary" /> Audit Log
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Audit Log
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs sm:text-sm text-muted-foreground">
           Every bill, cancel, stock change and login is recorded here.
         </p>
       </div>
 
-      <Card className="p-4 space-y-3">
-        <div className="flex gap-2 flex-wrap">
-          <div className="relative flex-1 min-w-[220px]">
+      <Card className="p-3 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input className="pl-9" placeholder="Search actor, target, detail…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <Input className="pl-9 h-9" placeholder="Search actor, target, detail…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <Select value={action} onValueChange={setAction}>
-            <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
+            <SelectTrigger className="w-full sm:w-52 h-9"><SelectValue /></SelectTrigger>
             <SelectContent className="max-h-72">
               {availableActions.map((a) => <SelectItem key={a} value={a}>{a}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {rows.map((a) => (
+            <ExpandableMobileCard
+              key={a.id}
+              title={a.actor}
+              subtitle={new Date(a.at).toLocaleString("en-IN")}
+              badge={<Badge variant="outline" className="text-[10px]">{a.action}</Badge>}
+              meta={[
+                { label: "Module", value: a.module || "General" },
+                { label: "Target", value: <span className="font-mono">{a.target ?? "—"}</span> },
+              ]}
+              details={
+                <div>
+                  <span className="text-[10px] text-slate-400 uppercase block">Detail</span>
+                  <span className="text-slate-700 break-words">{a.detail ?? "—"}</span>
+                </div>
+              }
+            />
+          ))}
+          {rows.length === 0 && (
+            <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+              No audit entries yet.
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

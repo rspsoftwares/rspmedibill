@@ -23,6 +23,7 @@ import { actions, useStore } from "@/lib/store";
 import type { Purchase, PurchaseReturn } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { getUser } from "@/lib/auth";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app/purchase-returns")({
@@ -466,7 +467,7 @@ function PurchaseReturnsPage() {
   const totalReturnGst = purchaseReturns.reduce((sum, r) => sum + (Number(r.gstAmount) || 0), 0);
 
   return (
-    <div className="p-4 sm:p-6 space-y-6 max-w-7xl mx-auto">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-5 sm:space-y-6 max-w-7xl mx-auto">
       {/* ── Page Header ──────────────────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -546,7 +547,7 @@ function PurchaseReturnsPage() {
       )}
 
       {/* ── Tab Switcher: Eligible Invoices vs Return History ───────────────── */}
-      <div className="flex items-center gap-2 border-b pb-1">
+      <div className="flex flex-wrap items-center gap-2 border-b pb-2">
         <Button
           variant={activeTab === "eligible_invoices" ? "default" : "ghost"}
           size="sm"
@@ -637,8 +638,63 @@ function PurchaseReturnsPage() {
             </div>
           </Card>
 
-          {/* Invoices Table */}
-          <Card className="overflow-hidden border shadow-sm">
+          {/* Mobile Eligible Purchase Cards (< md) */}
+          <div className="md:hidden space-y-2.5">
+            {filteredPurchases.length === 0 ? (
+              <Card className="p-8 text-center text-xs text-muted-foreground">
+                No purchase invoices found matching your search and filter criteria.
+              </Card>
+            ) : (
+              filteredPurchases.map((p) => {
+                const isFullyReturned = p.returnStatus === "full";
+                return (
+                  <ExpandableMobileCard
+                    key={p.id}
+                    title={p.supplier}
+                    subtitle={`Inv: ${p.invoiceNo || p.id} · ${p.date}`}
+                    badge={
+                      p.returnStatus === "full" ? (
+                        <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-700">Fully Returned</Badge>
+                      ) : p.returnStatus === "partial" ? (
+                        <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-700 border-amber-200">Partial</Badge>
+                      ) : (
+                        <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200">Eligible</Badge>
+                      )
+                    }
+                    primaryMetric={`₹${Number(p.total || 0).toFixed(2)}`}
+                    secondaryMetric={`${p.remainingReturnableUnits} returnable`}
+                    meta={[
+                      { label: "Purchased", value: String(p.totalPurchasedUnits) },
+                      { label: "Returned", value: String(p.totalReturnedUnits) },
+                    ]}
+                    actions={
+                      <Button
+                        size="sm"
+                        disabled={!isShopAdmin || isFullyReturned || p.remainingReturnableUnits <= 0}
+                        onClick={() => handleInitiateReturn(p)}
+                        className="h-7 px-2.5 text-[11px] gap-1 bg-primary text-primary-foreground"
+                      >
+                        <RotateCcw className="h-3 w-3" /> Return Items
+                      </Button>
+                    }
+                    details={
+                      <div className="space-y-1">
+                        {(p.items || []).map((it, idx) => (
+                          <div key={idx} className="flex justify-between text-[11px]">
+                            <span className="font-medium truncate mr-2">{it.name}</span>
+                            <span className="font-mono text-muted-foreground shrink-0">B:{it.batch}</span>
+                          </div>
+                        ))}
+                      </div>
+                    }
+                  />
+                );
+              })
+            )}
+          </div>
+
+          {/* Invoices Table (Desktop md+) */}
+          <Card className="hidden md:block overflow-hidden border shadow-sm">
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
@@ -820,7 +876,47 @@ function PurchaseReturnsPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Return Vouchers (< md) */}
+          <div className="md:hidden p-3 space-y-2.5">
+            {filteredHistory.length === 0 ? (
+              <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                No supplier return debit note records found.
+              </div>
+            ) : (
+              filteredHistory.map((ret) => {
+                const dateStr = ret.returnDate ? ret.returnDate.slice(0, 10) : "";
+                return (
+                  <ExpandableMobileCard
+                    key={ret.id}
+                    title={ret.returnNo || ret.id}
+                    subtitle={`${ret.supplierName || "Supplier"} · Inv: ${ret.originalPurchaseId}`}
+                    primaryMetric={`₹${Number(ret.returnAmount || 0).toFixed(2)}`}
+                    secondaryMetric={dateStr}
+                    meta={[
+                      { label: "Items", value: String((ret.items || []).length) },
+                      { label: "GST Reversed", value: `₹${Number(ret.gstAmount || 0).toFixed(2)}` },
+                    ]}
+                    details={
+                      <div className="space-y-1.5">
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase block">Reason</span>
+                          <span className="text-slate-700">{ret.reason || "—"}</span>
+                        </div>
+                        {(ret.items || []).map((it, idx) => (
+                          <div key={idx} className="flex justify-between text-[11px] border-t pt-1">
+                            <span className="font-medium truncate mr-2">{it.medicineName} ({it.returnedQty})</span>
+                            <span className="font-mono shrink-0">₹{Number(it.returnAmount || 0).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    }
+                  />
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow className="bg-muted/50 text-xs">

@@ -30,7 +30,9 @@ import {
   filterSearchMedicines,
   resolveBatchScanDecision,
 } from "@/lib/barcode-scanner";
-import { printReceipt } from "@/lib/print";
+import { printInvoiceWithAutoShare } from "@/lib/print";
+import { buildWhatsAppShareMessage, createInvoiceShareLink } from "@/lib/invoice-share-supabase";
+import { InvoiceShareDialog } from "@/components/app/InvoiceShareDialog";
 import { BarcodeScanner } from "@/components/app/BarcodeScanner";
 import { getUser } from "@/lib/auth";
 import { useTenant, useFeatures, TYPE_COPY } from "@/lib/tenant";
@@ -576,6 +578,8 @@ function BillingPage() {
   const [splitAmounts, setSplitAmounts] = useState<SplitAmounts>({ cash: 0, online: 0 });
   const [splitOpen, setSplitOpen] = useState(false);
   const [clearLoanOpen, setClearLoanOpen] = useState(false);
+  const [postShareSale, setPostShareSale] = useState<Sale | null>(null);
+  const [postShareOpen, setPostShareOpen] = useState(false);
   const [inv, setInv] = useState("INV—");
   const [scanOpen, setScanOpen] = useState(false);
   const [totalDiscountPct, setTotalDiscountPct] = useState<number>(0);
@@ -596,7 +600,7 @@ function BillingPage() {
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const isScanningRef = useRef(false);
-  const onScanRef = useRef<(code: string) => void>(() => {});
+  const onScanRef = useRef<(code: string) => void>(() => { });
 
   useEffect(() => {
     setInv(invoiceNo());
@@ -614,7 +618,7 @@ function BillingPage() {
         sessionStorage.removeItem("rsp_pending_bill_medicine_id");
         addItem(found, { fromScan: true });
       }
-    } catch {}
+    } catch { }
   }, [medicines]);
 
   // Listen for global keyboard-wedge barcode scans routed to Billing:
@@ -788,17 +792,17 @@ function BillingPage() {
         return prev.map((i) =>
           i.id === m.id
             ? {
-                ...i,
-                ...m,
-                qty: nextQty,
-                packQty: pQty,
-                looseQty: lQty,
-                packSize: pSize,
-                isConvertible: info.isConvertible,
-                unitMrp,
-                packLabel: info.packLabel,
-                unitLabel: info.unitLabel,
-              }
+              ...i,
+              ...m,
+              qty: nextQty,
+              packQty: pQty,
+              looseQty: lQty,
+              packSize: pSize,
+              isConvertible: info.isConvertible,
+              unitMrp,
+              packLabel: info.packLabel,
+              unitLabel: info.unitLabel,
+            }
             : i
         );
       }
@@ -940,7 +944,7 @@ function BillingPage() {
         batchParam = urlObj.searchParams.get("batch");
         medParam = urlObj.searchParams.get("med");
       }
-    } catch {}
+    } catch { }
 
     if (batchParam) {
       const normBatch = batchParam.trim().toLowerCase();
@@ -1224,7 +1228,7 @@ function BillingPage() {
     };
   };
 
-  const sendInvoiceWhatsApp = (sale: Sale, phone: string, isLoan = false) => {
+  const sendInvoiceWhatsApp = (sale: Sale, phone: string, isLoan = false, shareUrl?: string | null) => {
     let rawPhone = phone.replace(/\D/g, "");
     if (rawPhone.length === 11 && rawPhone.startsWith("0")) {
       rawPhone = rawPhone.slice(1);
@@ -1243,7 +1247,15 @@ function BillingPage() {
       outstanding = cust?.balance !== undefined && cust.balance > 0 ? cust.balance : sale.grand;
     }
 
-    const message = buildWhatsAppMessage(sale, isLoan, outstanding);
+    const message = buildWhatsAppShareMessage({
+      shopName: printer.storeName,
+      invoiceNo: sale.id,
+      grandTotal: sale.grand,
+      payableAmount: outstanding,
+      isCredit: isLoan,
+      shareUrl,
+      customerName: sale.customerName,
+    });
     window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(message)}`, "_blank");
   };
 
@@ -1251,6 +1263,7 @@ function BillingPage() {
     if (!validateCheckout()) return;
     if (payment === "split" && splitAmounts.cash + splitAmounts.online <= 0)
       return toast.error("Enter split amounts first");
+    const currentTenantId = tenant?.id || getUser()?.tenantId || "";
     if (payment === "loan") {
       if (!customer.phone.trim())
         return toast.error("Customer phone number is required for Credit / Loan sale");
@@ -1266,8 +1279,11 @@ function BillingPage() {
       } else {
         toast.success(`Bill ${sale.id} saved as Credit · ₹${totals.grand.toLocaleString("en-IN")}`);
       }
-      if (printer.autoPrint) printReceipt(sale, printer, medicines);
-      sendInvoiceWhatsApp(sale, customer.phone, true);
+      if (printer.autoPrint) {
+        printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+      }
+      setPostShareSale(sale);
+      setPostShareOpen(true);
       clear();
       return;
     }
@@ -1278,7 +1294,11 @@ function BillingPage() {
       return;
     }
     toast.success(`Bill ${sale.id} saved · ₹${totals.grand.toLocaleString("en-IN")}`);
-    if (printer.autoPrint) printReceipt(sale, printer, medicines);
+    if (printer.autoPrint) {
+      printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+    }
+    setPostShareSale(sale);
+    setPostShareOpen(true);
     clear();
   };
 
@@ -1286,6 +1306,7 @@ function BillingPage() {
     if (!validateCheckout()) return;
     if (payment === "split" && splitAmounts.cash + splitAmounts.online <= 0)
       return toast.error("Enter split amounts first");
+    const currentTenantId = tenant?.id || getUser()?.tenantId || "";
     if (payment === "loan") {
       if (!customer.phone.trim())
         return toast.error("Customer phone number is required for Credit / Loan sale");
@@ -1296,7 +1317,8 @@ function BillingPage() {
         return;
       }
       if (loanError) toast.warning(`Loan record failed: ${loanError}`);
-      printReceipt(sale, printer, medicines);
+      printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+      setPostShareSale(sale);
       toast.success(`Bill ${sale.id} (Credit) · sent to printer`);
       clear();
       return;
@@ -1307,7 +1329,8 @@ function BillingPage() {
       toast.error(`Database save error: ${error}`);
       return;
     }
-    printReceipt(sale, printer, medicines);
+    printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+    setPostShareSale(sale);
     toast.success(`Bill ${sale.id} · sent to printer`);
     clear();
   };
@@ -1319,7 +1342,8 @@ function BillingPage() {
     if (payment === "split" && splitAmounts.cash + splitAmounts.online <= 0)
       return toast.error("Enter split amounts first");
 
-    let sale;
+    const currentTenantId = tenant?.id || getUser()?.tenantId || "";
+    let sale: Sale;
     const isLoan = payment === "loan";
     if (isLoan) {
       const { payload } = buildSalePayload();
@@ -1334,7 +1358,23 @@ function BillingPage() {
       sale = result.sale;
     }
 
-    sendInvoiceWhatsApp(sale, customer.phone, isLoan);
+    let shareUrl: string | null = null;
+    if (currentTenantId) {
+      try {
+        const created = await createInvoiceShareLink({
+          tenantId: currentTenantId,
+          sale,
+          printer,
+          medicines,
+        });
+        shareUrl = created.shareUrl;
+      } catch {
+        shareUrl = null;
+      }
+    }
+
+    sendInvoiceWhatsApp(sale, customer.phone, isLoan, shareUrl);
+    setPostShareSale(sale);
     clear();
   };
 
@@ -1559,7 +1599,7 @@ function BillingPage() {
                     addItem(batchMed, { fromScan: true });
                   }}
                   className={cn(
-                    "p-3 rounded-xl border flex items-center justify-between gap-3 transition-all",
+                    "p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 transition-all",
                     expired
                       ? "bg-red-50/50 border-red-200 opacity-60 cursor-not-allowed"
                       : outOfStock
@@ -1567,7 +1607,7 @@ function BillingPage() {
                         : "bg-white border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 cursor-pointer shadow-xs"
                   )}
                 >
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 w-full">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-bold text-sm text-slate-900 truncate">
                         {batchMed.name}
@@ -1597,29 +1637,31 @@ function BillingPage() {
                     </div>
                   </div>
 
-                  {/* Batch & Expiry */}
-                  <div className="text-left px-1 min-w-[110px] shrink-0">
-                    <div className={cn(
-                      "text-xs font-bold uppercase tracking-wide",
-                      expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
-                    )}>
-                      {expired ? `EXPIRED: ${formatExpiryDisplay(batchMed.expiry).toUpperCase()}` : `EXPIRY: ${formatExpiryDisplay(batchMed.expiry).toUpperCase()}`}
-                    </div>
-                    <div className="text-[11px] text-slate-600 font-mono">
-                      BATCH: {batchMed.batch?.trim() || "No Batch"}
-                    </div>
-                  </div>
-
-                  {/* Pricing */}
-                  <div className="text-right pl-1 min-w-[110px] shrink-0">
-                    <div className="font-bold text-slate-900 text-sm tabular-nums">
-                      ₹{Number(batchMed.mrp).toFixed(2)} <span className="text-[10px] text-slate-500">MRP</span>
-                    </div>
-                    {pRate > 0 && (
-                      <div className="text-xs tabular-nums text-emerald-600 font-semibold mt-0.5">
-                        ₹{pRate.toFixed(2)} (₹{profitDiff.toFixed(2)} profit)
+                  <div className="grid grid-cols-2 sm:flex items-center gap-3 w-full sm:w-auto pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                    {/* Batch & Expiry */}
+                    <div className="text-left sm:px-1 sm:min-w-[110px] shrink-0">
+                      <div className={cn(
+                        "text-xs font-bold uppercase tracking-wide",
+                        expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
+                      )}>
+                        {expired ? `EXPIRED: ${formatExpiryDisplay(batchMed.expiry).toUpperCase()}` : `EXPIRY: ${formatExpiryDisplay(batchMed.expiry).toUpperCase()}`}
                       </div>
-                    )}
+                      <div className="text-[11px] text-slate-600 font-mono">
+                        BATCH: {batchMed.batch?.trim() || "No Batch"}
+                      </div>
+                    </div>
+
+                    {/* Pricing */}
+                    <div className="text-right sm:pl-1 sm:min-w-[110px] shrink-0">
+                      <div className="font-bold text-slate-900 text-sm tabular-nums">
+                        ₹{Number(batchMed.mrp).toFixed(2)} <span className="text-[10px] text-slate-500">MRP</span>
+                      </div>
+                      {pRate > 0 && (
+                        <div className="text-xs tabular-nums text-emerald-600 font-semibold mt-0.5">
+                          ₹{pRate.toFixed(2)} (₹{profitDiff.toFixed(2)} profit)
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1634,12 +1676,12 @@ function BillingPage() {
         </DialogContent>
       </Dialog>
 
-      <div className="flex-1 flex flex-col xl:flex-row gap-3 p-3 min-h-0 bg-[#F4F7FB]">
+      <div className="flex-1 flex flex-col xl:flex-row gap-3 p-2.5 sm:p-3 min-h-0 bg-[#F4F7FB]">
         {/* ── MAIN BILLING COLUMN ── */}
         <div className="flex-1 flex flex-col space-y-2.5 min-w-0">
 
           {/* 1. Header meta & Customer Info Card */}
-          <Card className="p-3.5 bg-white shadow-xs border-slate-200">
+          <Card className="p-3 sm:p-3.5 bg-white shadow-xs border-slate-200">
             {/* <div className="flex flex-wrap items-center gap-3 justify-between pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
 
@@ -1662,12 +1704,14 @@ function BillingPage() {
             </div> */}
 
             {f.customerCapture && (
-              <div className={cn("grid gap-2.5 mt-0", f.doctorField ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+              <div className={cn("grid grid-cols-1 gap-2.5 mt-0", f.doctorField ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
                 <div className="space-y-1">
                   <Label className="text-xs font-medium text-slate-700">Phone Number</Label>
                   <div className="relative">
                     <Phone className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                     <Input
+                      type="tel"
+                      inputMode="numeric"
                       className="pl-8 h-9 text-xs focus-visible:ring-emerald-500"
                       placeholder="10-digit mobile number"
                       value={customer.phone}
@@ -1722,20 +1766,22 @@ function BillingPage() {
             const cust = customers.find((c) => c.id === matched);
             if (!cust || !cust.balance || cust.balance <= 0) return null;
             return (
-              <div className="rounded-lg border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 flex items-center gap-3">
-                <AlertCircle className="text-amber-600 h-5 w-5 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <div className="font-semibold text-amber-900 text-xs">
-                    Outstanding Loan — ₹{cust.balance.toLocaleString("en-IN")}
-                  </div>
-                  <div className="text-[11px] text-amber-700">
-                    {cust.name} has an unpaid balance. Settle here or bill as Credit.
+              <div className="rounded-lg border border-amber-300 bg-amber-50/90 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3">
+                <div className="flex items-start sm:items-center gap-2.5 flex-1 min-w-0">
+                  <AlertCircle className="text-amber-600 h-5 w-5 shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-semibold text-amber-900 text-xs">
+                      Outstanding Loan — ₹{cust.balance.toLocaleString("en-IN")}
+                    </div>
+                    <div className="text-[11px] text-amber-700">
+                      {cust.name} has an unpaid balance. Settle here or bill as Credit.
+                    </div>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setClearLoanOpen(true)}
-                  className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-md font-medium shrink-0 shadow-xs transition-colors cursor-pointer"
+                  className="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-md font-medium shrink-0 shadow-xs transition-colors cursor-pointer w-full sm:w-auto text-center"
                 >
                   Clear Loan →
                 </button>
@@ -1743,19 +1789,19 @@ function BillingPage() {
             );
           })()}
 
-          {/* 2. Professional Medicine Search Bar with Barcode & Hold (Aligned Horizontally) */}
+          {/* 2. Professional Medicine Search Bar with Barcode & Hold (Stacked cleanly on mobile, inline on sm+) */}
           <div className="relative z-30">
-            <Card className="p-3 bg-white shadow-xs border-slate-200">
-              <div className="flex items-center gap-2">
+            <Card className="p-2.5 sm:p-3 bg-white shadow-xs border-slate-200">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                 {/* Search Input */}
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-0">
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-emerald-600" />
                   <Input
                     id="medicine-search-input"
                     ref={searchInputRef}
                     autoFocus
                     className={cn(
-                      "pl-10 pr-16 h-11 text-sm bg-white border-slate-300 rounded-lg transition-all",
+                      "pl-10 pr-12 h-10 sm:h-11 text-sm bg-white border-slate-300 rounded-lg transition-all",
                       "focus-visible:ring-2 focus-visible:ring-emerald-500/20 focus-visible:border-emerald-600",
                     )}
                     placeholder="Search medicine name, brand, composition or scan barcode..."
@@ -1798,55 +1844,57 @@ function BillingPage() {
                 </div>
 
 
-                {/* Camera / Manual Barcode Scan Button */}
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setScanOpen(true)}
-                  className="h-11 px-3.5 gap-1.5 font-medium border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0"
-                  title="Scan Barcode"
-                >
-                  <ScanBarcode className="h-4 w-4 text-emerald-600" /> Scan
-                </Button>
+                <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                  {/* Camera / Manual Barcode Scan Button */}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setScanOpen(true)}
+                    className="h-10 sm:h-11 px-3 sm:px-3.5 gap-1.5 font-medium border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0"
+                    title="Scan Barcode"
+                  >
+                    <ScanBarcode className="h-4 w-4 text-emerald-600" /> Scan
+                  </Button>
 
-                {/* Hold Button */}
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="outline"
-                      className="h-11 px-3.5 gap-1.5 font-medium border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0"
-                    >
-                      <PauseCircle className="h-4 w-4 text-amber-500" /> Hold ({held.length})
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-80 p-0 shadow-lg">
-                    <div className="px-3.5 py-2.5 border-b text-xs font-semibold text-slate-800 bg-slate-50">
-                      Bills On Hold ({held.length})
-                    </div>
-                    <div className="max-h-64 overflow-y-auto divide-y">
-                      {held.length === 0 && (
-                        <div className="p-4 text-xs text-muted-foreground text-center">No bills on hold.</div>
-                      )}
-                      {held.map((h) => (
-                        <button
-                          key={h.id}
-                          onClick={() => resumeHeld(h.id)}
-                          className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-slate-50 text-left transition-colors cursor-pointer"
-                        >
-                          <PlayCircle className="h-4 w-4 text-emerald-600 shrink-0" />
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-semibold text-slate-800 truncate">
-                              {h.id} · {h.customerName || "Walk-in"}
+                  {/* Hold Button */}
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        variant="outline"
+                        className="h-10 sm:h-11 px-3 sm:px-3.5 gap-1.5 font-medium border-slate-300 text-slate-700 hover:bg-slate-50 shrink-0"
+                      >
+                        <PauseCircle className="h-4 w-4 text-amber-500" /> Hold ({held.length})
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-[calc(100vw-1rem)] sm:w-80 p-0 shadow-lg">
+                      <div className="px-3.5 py-2.5 border-b text-xs font-semibold text-slate-800 bg-slate-50">
+                        Bills On Hold ({held.length})
+                      </div>
+                      <div className="max-h-64 overflow-y-auto divide-y">
+                        {held.length === 0 && (
+                          <div className="p-4 text-xs text-muted-foreground text-center">No bills on hold.</div>
+                        )}
+                        {held.map((h) => (
+                          <button
+                            key={h.id}
+                            onClick={() => resumeHeld(h.id)}
+                            className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-slate-50 text-left transition-colors cursor-pointer"
+                          >
+                            <PlayCircle className="h-4 w-4 text-emerald-600 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-semibold text-slate-800 truncate">
+                                {h.id} · {h.customerName || "Walk-in"}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {h.items.length} items · {new Date(h.at).toLocaleTimeString("en-IN")}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              {h.items.length} items · {new Date(h.at).toLocaleTimeString("en-IN")}
-                            </div>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                          </button>
+                        ))}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                </div>
               </div>
             </Card>
 
@@ -1898,14 +1946,14 @@ function BillingPage() {
                               id={`search-result-item-${idx}`}
                               onClick={() => addItem(m)}
                               className={cn(
-                                "flex items-center justify-between p-3 rounded-xl border transition-all cursor-pointer text-left gap-2",
+                                "flex flex-col md:flex-row md:items-center justify-between p-3 rounded-xl border transition-all cursor-pointer text-left gap-2",
                                 isSelected
                                   ? "bg-emerald-50/70 border-emerald-300 ring-1 ring-emerald-400 shadow-xs"
                                   : "bg-white border-slate-100 hover:bg-slate-50 hover:border-slate-200",
                               )}
                             >
                               {/* Left Thumbnail + Medicine Details (Auto-fit, truncate) */}
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1 w-full">
                                 <div className="h-9 w-9 rounded-lg bg-emerald-50 border border-emerald-100 flex items-center justify-center shrink-0">
                                   <Pill className="h-4.5 w-4.5 text-emerald-600" />
                                 </div>
@@ -1934,75 +1982,77 @@ function BillingPage() {
                                 </div>
                               </div>
 
-                              {/* Batch & Expiry Column */}
-                              <div className="text-left px-1 min-w-[110px] shrink-0">
-                                <div className={cn(
-                                  "text-xs font-bold uppercase tracking-wide whitespace-nowrap",
-                                  expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
-                                )}>
-                                  {expired ? `EXPIRED: ${formatExpiryDisplay(m.expiry).toUpperCase()}` : `EXPIRY: ${formatExpiryDisplay(m.expiry).toUpperCase()}`}
+                              <div className="grid grid-cols-2 sm:grid-cols-4 md:flex items-center gap-2 md:gap-2 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+                                {/* Batch & Expiry Column */}
+                                <div className="text-left md:px-1 md:min-w-[110px] shrink-0 min-w-0">
+                                  <div className={cn(
+                                    "text-[11px] md:text-xs font-bold uppercase tracking-wide whitespace-nowrap truncate",
+                                    expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
+                                  )}>
+                                    {expired ? `EXPIRED: ${formatExpiryDisplay(m.expiry).toUpperCase()}` : `EXP: ${formatExpiryDisplay(m.expiry).toUpperCase()}`}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 font-mono truncate" title={m.batch}>
+                                    BATCH: {m.batch}
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-slate-600 font-mono truncate" title={m.batch}>
-                                  BATCH: {m.batch}
-                                </div>
-                              </div>
 
-                              {/* Qty Column */}
-                              <div className="text-left px-1 w-16 shrink-0">
-                                <div className="text-[10px] text-slate-400 uppercase font-semibold">Qty</div>
-                                <div className={cn(
-                                  "font-bold text-xs whitespace-nowrap",
-                                  m.stock <= 0 ? "text-red-500" : m.stock < 20 ? "text-amber-600" : "text-emerald-600"
-                                )}>
+                                {/* Qty Column */}
+                                <div className="text-right sm:text-left md:px-1 md:w-16 shrink-0">
+                                  <div className="text-[10px] text-slate-400 uppercase font-semibold">Qty</div>
+                                  <div className={cn(
+                                    "font-bold text-xs whitespace-nowrap",
+                                    m.stock <= 0 ? "text-red-500" : m.stock < 20 ? "text-amber-600" : "text-emerald-600"
+                                  )}>
+                                    {(() => {
+                                      const packSize = Math.max(1, pInfo.packSize || 1);
+                                      const stockUnits = Math.max(0, Number(m.stock) || 0);
+                                      const packs = packSize > 1 ? Math.floor(stockUnits / packSize) : stockUnits;
+                                      const extra = packSize > 1 ? stockUnits % packSize : 0;
+                                      return extra > 0 ? (
+                                        <span>
+                                          {packs}
+                                          <span className="text-[10px] font-bold ml-0.5">+{extra}</span>
+                                        </span>
+                                      ) : (
+                                        <span>{packs}</span>
+                                      );
+                                    })()}
+                                  </div>
+                                </div>
+
+                                {/* Location Badge Column */}
+                                <div className="text-left md:px-1 md:min-w-[95px] shrink-0 min-w-0">
+                                  <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Rack / Box</div>
+                                  {locationText !== "Location not assigned" ? (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 truncate max-w-full" title={locationText}>
+                                      <MapPin className="h-3 w-3 text-blue-600 shrink-0" /> {locationText}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-slate-400 italic">Unassigned</span>
+                                  )}
+                                </div>
+
+                                {/* Pricing Column */}
+                                <div className="text-right md:pl-1 md:pr-1 md:min-w-[130px] shrink-0">
+                                  <div className="font-bold text-slate-900 text-sm tabular-nums whitespace-nowrap">
+                                    ₹{Number(m.mrp).toFixed(2)} <span className="text-[11px] font-semibold text-slate-600">MRP</span>
+                                  </div>
                                   {(() => {
-                                    const packSize = Math.max(1, pInfo.packSize || 1);
-                                    const stockUnits = Math.max(0, Number(m.stock) || 0);
-                                    const packs = packSize > 1 ? Math.floor(stockUnits / packSize) : stockUnits;
-                                    const extra = packSize > 1 ? stockUnits % packSize : 0;
-                                    return extra > 0 ? (
-                                      <span>
-                                        {packs}
-                                        <span className="text-[10px] font-bold ml-0.5">+{extra}</span>
-                                      </span>
+                                    const pRate = Number(m.new_rate !== undefined && m.new_rate !== 0 ? m.new_rate : m.cost) || 0;
+                                    const profitDiff = Math.max(0, Number(m.mrp) - pRate);
+                                    return pRate > 0 ? (
+                                      <div className="text-xs tabular-nums whitespace-nowrap mt-0.5">
+                                        <span className="text-slate-600 font-medium">₹{pRate.toFixed(2)}</span>{" "}
+                                        <span className="text-emerald-600 font-semibold">(₹{profitDiff.toFixed(2)})</span>
+                                      </div>
                                     ) : (
-                                      <span>{packs}</span>
+                                      <div className="text-[10px] text-slate-400 italic">Purchase rate —</div>
                                     );
                                   })()}
                                 </div>
                               </div>
 
-                              {/* Location Badge Column */}
-                              <div className="text-left px-1 min-w-[95px] shrink-0">
-                                <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Rack / Box</div>
-                                {locationText !== "Location not assigned" ? (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 truncate max-w-full" title={locationText}>
-                                    <MapPin className="h-3 w-3 text-blue-600 shrink-0" /> {locationText}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-slate-400 italic">Unassigned</span>
-                                )}
-                              </div>
-
-                              {/* Pricing Column */}
-                              <div className="text-right pl-1 pr-1 min-w-[130px] shrink-0">
-                                <div className="font-bold text-slate-900 text-sm tabular-nums whitespace-nowrap">
-                                  ₹{Number(m.mrp).toFixed(2)} <span className="text-[11px] font-semibold text-slate-600">MRP</span>
-                                </div>
-                                {(() => {
-                                  const pRate = Number(m.new_rate !== undefined && m.new_rate !== 0 ? m.new_rate : m.cost) || 0;
-                                  const profitDiff = Math.max(0, Number(m.mrp) - pRate);
-                                  return pRate > 0 ? (
-                                    <div className="text-xs tabular-nums whitespace-nowrap mt-0.5">
-                                      <span className="text-slate-600 font-medium">₹{pRate.toFixed(2)}</span>{" "}
-                                      <span className="text-emerald-600 font-semibold">(₹{profitDiff.toFixed(2)} )</span>
-                                    </div>
-                                  ) : (
-                                    <div className="text-[10px] text-slate-400 italic">Purchase rate —</div>
-                                  );
-                                })()}
-                              </div>
-
-                              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                              <ChevronRight className="hidden md:block h-4 w-4 text-slate-400 shrink-0" />
                             </div>
                           );
                         })}
@@ -2042,14 +2092,14 @@ function BillingPage() {
                               id={`search-result-item-${overallIndex}`}
                               onClick={() => addItem(alt)}
                               className={cn(
-                                "flex items-center justify-between p-3 rounded-xl border transition-all cursor-pointer text-left gap-2",
+                                "flex flex-col md:flex-row md:items-center justify-between p-3 rounded-xl border transition-all cursor-pointer text-left gap-2",
                                 isSelected
                                   ? "bg-blue-50/70 border-blue-300 ring-1 ring-blue-400 shadow-xs"
                                   : "bg-white border-slate-100 hover:bg-slate-50 hover:border-slate-200",
                               )}
                             >
                               {/* Left Thumbnail + Details (Auto-fit, truncate) */}
-                              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <div className="flex items-center gap-2.5 min-w-0 flex-1 w-full">
                                 <div className="h-9 w-9 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0">
                                   <Pill className="h-4.5 w-4.5 text-blue-600" />
                                 </div>
@@ -2069,75 +2119,77 @@ function BillingPage() {
                                 </div>
                               </div>
 
-                              {/* Batch & Expiry Column */}
-                              <div className="text-left px-1 min-w-[110px] shrink-0">
-                                <div className={cn(
-                                  "text-xs font-bold uppercase tracking-wide whitespace-nowrap",
-                                  expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
-                                )}>
-                                  {expired ? `EXPIRED: ${formatExpiryDisplay(alt.expiry).toUpperCase()}` : `EXPIRY: ${formatExpiryDisplay(alt.expiry).toUpperCase()}`}
+                              <div className="grid grid-cols-2 sm:grid-cols-4 md:flex items-center gap-2 md:gap-2 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+                                {/* Batch & Expiry Column */}
+                                <div className="text-left md:px-1 md:min-w-[110px] shrink-0 min-w-0">
+                                  <div className={cn(
+                                    "text-[11px] md:text-xs font-bold uppercase tracking-wide whitespace-nowrap truncate",
+                                    expired ? "text-red-600 font-extrabold" : expSoon ? "text-amber-600" : "text-slate-900"
+                                  )}>
+                                    {expired ? `EXPIRED: ${formatExpiryDisplay(alt.expiry).toUpperCase()}` : `EXP: ${formatExpiryDisplay(alt.expiry).toUpperCase()}`}
+                                  </div>
+                                  <div className="text-[11px] text-slate-600 font-mono truncate" title={alt.batch}>
+                                    BATCH: {alt.batch}
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-slate-600 font-mono truncate" title={alt.batch}>
-                                  BATCH: {alt.batch}
-                                </div>
-                              </div>
 
-                              {/* Qty Column */}
-                              <div className="text-left px-1 w-16 shrink-0">
-                                <div className="text-[10px] text-slate-400 uppercase font-semibold">Qty</div>
-                                <div className={cn(
-                                  "font-bold text-xs whitespace-nowrap",
-                                  alt.stock <= 0 ? "text-red-500" : alt.stock < 20 ? "text-amber-600" : "text-emerald-600"
-                                )}>
+                                {/* Qty Column */}
+                                <div className="text-right sm:text-left md:px-1 md:w-16 shrink-0">
+                                  <div className="text-[10px] text-slate-400 uppercase font-semibold">Qty</div>
+                                  <div className={cn(
+                                    "font-bold text-xs whitespace-nowrap",
+                                    alt.stock <= 0 ? "text-red-500" : alt.stock < 20 ? "text-amber-600" : "text-emerald-600"
+                                  )}>
+                                    {(() => {
+                                      const packSize = Math.max(1, pInfo.packSize || 1);
+                                      const stockUnits = Math.max(0, Number(alt.stock) || 0);
+                                      const packs = packSize > 1 ? Math.floor(stockUnits / packSize) : stockUnits;
+                                      const extra = packSize > 1 ? stockUnits % packSize : 0;
+                                      return extra > 0 ? (
+                                        <span>
+                                          {packs}
+                                          <span className="text-[10px] font-bold ml-0.5">+{extra}</span>
+                                        </span>
+                                      ) : (
+                                        <span>{packs}</span>
+                                      );
+                                    })()}
+                                  </div>
+                                </div>
+
+                                {/* Location */}
+                                <div className="text-left md:px-1 md:min-w-[95px] shrink-0 min-w-0">
+                                  <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Rack / Box</div>
+                                  {locationText !== "Location not assigned" ? (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 truncate max-w-full" title={locationText}>
+                                      <MapPin className="h-3 w-3 text-blue-600 shrink-0" /> {locationText}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs text-slate-400 italic">Unassigned</span>
+                                  )}
+                                </div>
+
+                                {/* Pricing Column */}
+                                <div className="text-right md:pl-1 md:pr-1 md:min-w-[130px] shrink-0">
+                                  <div className="font-bold text-slate-900 text-sm tabular-nums whitespace-nowrap">
+                                    ₹{Number(alt.mrp).toFixed(2)} <span className="text-[11px] font-semibold text-slate-600">MRP</span>
+                                  </div>
                                   {(() => {
-                                    const packSize = Math.max(1, pInfo.packSize || 1);
-                                    const stockUnits = Math.max(0, Number(alt.stock) || 0);
-                                    const packs = packSize > 1 ? Math.floor(stockUnits / packSize) : stockUnits;
-                                    const extra = packSize > 1 ? stockUnits % packSize : 0;
-                                    return extra > 0 ? (
-                                      <span>
-                                        {packs}
-                                        <span className="text-[10px] font-bold ml-0.5">+{extra}</span>
-                                      </span>
+                                    const pRate = Number(alt.new_rate !== undefined && alt.new_rate !== 0 ? alt.new_rate : alt.cost) || 0;
+                                    const profitDiff = Math.max(0, Number(alt.mrp) - pRate);
+                                    return pRate > 0 ? (
+                                      <div className="text-xs tabular-nums whitespace-nowrap mt-0.5">
+                                        <span className="text-slate-600 font-medium">₹{pRate.toFixed(2)}</span>{" "}
+                                        <span className="text-emerald-600 font-semibold">(₹{profitDiff.toFixed(2)} profit)</span>
+                                      </div>
                                     ) : (
-                                      <span>{packs}</span>
+                                      <div className="text-[10px] text-slate-400 italic">Purchase rate —</div>
                                     );
                                   })()}
                                 </div>
                               </div>
 
-                              {/* Location */}
-                              <div className="text-left px-1 min-w-[95px] shrink-0">
-                                <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Rack / Box</div>
-                                {locationText !== "Location not assigned" ? (
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 truncate max-w-full" title={locationText}>
-                                    <MapPin className="h-3 w-3 text-blue-600 shrink-0" /> {locationText}
-                                  </span>
-                                ) : (
-                                  <span className="text-xs text-slate-400 italic">Unassigned</span>
-                                )}
-                              </div>
-
-                              {/* Pricing Column */}
-                              <div className="text-right pl-1 pr-1 min-w-[130px] shrink-0">
-                                <div className="font-bold text-slate-900 text-sm tabular-nums whitespace-nowrap">
-                                  ₹{Number(alt.mrp).toFixed(2)} <span className="text-[11px] font-semibold text-slate-600">MRP</span>
-                                </div>
-                                {(() => {
-                                  const pRate = Number(alt.new_rate !== undefined && alt.new_rate !== 0 ? alt.new_rate : alt.cost) || 0;
-                                  const profitDiff = Math.max(0, Number(alt.mrp) - pRate);
-                                  return pRate > 0 ? (
-                                    <div className="text-xs tabular-nums whitespace-nowrap mt-0.5">
-                                      <span className="text-slate-600 font-medium">₹{pRate.toFixed(2)}</span>{" "}
-                                      <span className="text-emerald-600 font-semibold">(₹{profitDiff.toFixed(2)} profit)</span>
-                                    </div>
-                                  ) : (
-                                    <div className="text-[10px] text-slate-400 italic">Purchase rate —</div>
-                                  );
-                                })()}
-                              </div>
-
-                              <ChevronRight className="h-4 w-4 text-slate-400 shrink-0" />
+                              <ChevronRight className="hidden md:block h-4 w-4 text-slate-400 shrink-0" />
                             </div>
                           );
                         })}
@@ -2163,12 +2215,12 @@ function BillingPage() {
           {/* 4. Bill Items Table Card (Image 1 Direction) */}
           <Card className="overflow-hidden bg-white shadow-xs border-slate-200">
             {/* Table Header Controls */}
-            <div className="p-3.5 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
-              <div className="font-bold text-slate-500 text-sm">
+            <div className="p-3 sm:p-3.5 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
+              <div className="font-bold text-slate-700 text-sm">
                 Bill Items ({items.length})
               </div>
-              <div className="flex items-center gap-1.5 font-bold tracking-tight text-slate-500 text-sm">
-                <ReceiptText className="h-4 w-4 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-1.5 font-semibold tracking-tight text-slate-600 text-xs sm:text-sm bg-slate-50 px-2 py-0.5 rounded-md border border-slate-200/70">
+                <ReceiptText className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                 <span>Invoice No: {inv}</span>
               </div>
               <div className="flex items-center gap-2">
@@ -2198,8 +2250,159 @@ function BillingPage() {
               </div>
             </div>
 
-            {/* Table Content (No horizontal scroll, auto-fit table-fixed) */}
-            <div className="max-h-[46vh] overflow-y-auto overflow-x-hidden">
+            {/* Mobile Card List View (< md) */}
+            <div className="md:hidden divide-y divide-slate-100 max-h-[48vh] overflow-y-auto">
+              {items.length === 0 ? (
+                <div className="text-center py-10 px-4 text-slate-400">
+                  <Boxes className="h-10 w-10 mx-auto mb-2 text-slate-300" />
+                  <div className="font-medium text-slate-700 text-sm">No items added to bill</div>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    Search medicine name, composition or scan barcode above.
+                  </div>
+                </div>
+              ) : (
+                items.map((it, idx) => {
+                  const unitRate = it.unitMrp !== undefined ? it.unitMrp : it.mrp;
+                  const line = unitRate * it.qty;
+                  const uLabel = it.unitLabel || "Unit";
+                  const shortage = it.qty > it.stock;
+                  return (
+                    <div key={it.id} className="p-3 space-y-2 bg-white">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-slate-900 text-xs leading-snug break-words">
+                            <span className="text-slate-400 mr-1">#{idx + 1}</span>
+                            {it.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {it.company || "—"} · Batch: <span className="font-mono">{it.batch || "—"}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="text-right">
+                            <div className="font-bold text-sm tabular-nums text-slate-900">
+                              ₹{line.toFixed(2)}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              ₹{unitRate.toFixed(2)} / {uLabel}
+                            </div>
+                          </div>
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            onClick={() => removeItem(it.id)}
+                            className="h-7 w-7 text-red-500 border-red-200 hover:bg-red-50 rounded-md"
+                            aria-label="Remove item"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={cn(
+                              "px-1.5 py-0.5 rounded font-semibold uppercase",
+                              isMedicineExpired(it.expiry)
+                                ? "bg-red-50 text-red-700"
+                                : isMedicineExpiringSoon(it.expiry)
+                                  ? "bg-amber-50 text-amber-700"
+                                  : "bg-slate-100 text-slate-700",
+                            )}
+                          >
+                            Exp: {formatExpiryDisplay(it.expiry)}
+                          </span>
+                          <span
+                            className={cn(
+                              "px-1.5 py-0.5 rounded-full font-semibold border",
+                              it.stock <= 0
+                                ? "bg-red-50 text-red-700 border-red-200"
+                                : shortage
+                                  ? "bg-amber-50 text-amber-700 border-amber-300"
+                                  : "bg-emerald-50 text-emerald-700 border-emerald-200",
+                            )}
+                          >
+                            Stock: {it.stock}
+                          </span>
+                          {f.gst && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                              GST {it.gst}%
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            onClick={() => updateItemQty(it.id, Math.max(1, it.qty - 1))}
+                            className="h-7 w-7 rounded-md"
+                            aria-label="Decrease quantity"
+                          >
+                            -
+                          </Button>
+                          <Input
+                            type="text"
+                            inputMode="numeric"
+                            value={qtyInputs[it.id] !== undefined ? qtyInputs[it.id] : String(it.qty || "")}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === "" || /^\d+$/.test(val)) {
+                                setQtyInputs((prev) => ({ ...prev, [it.id]: val }));
+                                if (val !== "") {
+                                  const num = parseInt(val, 10);
+                                  if (!isNaN(num) && num > 0) updateItemQty(it.id, num);
+                                }
+                              }
+                            }}
+                            onBlur={() => {
+                              const raw = qtyInputs[it.id];
+                              if (raw !== undefined) {
+                                const num = parseInt(raw, 10);
+                                const finalQty = !isNaN(num) && num > 0 ? num : 1;
+                                setQtyInputs((prev) => {
+                                  const next = { ...prev };
+                                  delete next[it.id];
+                                  return next;
+                                });
+                                updateItemQty(it.id, finalQty);
+                              }
+                            }}
+                            className={cn(
+                              "h-7 w-12 text-center font-bold text-xs rounded-md",
+                              shortage ? "border-red-500 text-red-700 bg-red-50" : "border-emerald-500 bg-white",
+                            )}
+                          />
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="outline"
+                            onClick={() => updateItemQty(it.id, it.qty + 1)}
+                            className="h-7 w-7 rounded-md"
+                            aria-label="Increase quantity"
+                          >
+                            +
+                          </Button>
+                        </div>
+                      </div>
+
+                      {shortage && (
+                        <div className="text-[11px] font-semibold text-red-600 bg-red-50 px-2 py-1 rounded border border-red-200">
+                          Shortage: only {it.stock} available ({it.stock - it.qty})
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Table Content (Desktop & Tablet md+) */}
+            <div className="hidden md:block max-h-[46vh] overflow-y-auto overflow-x-hidden">
               <table className="w-full caption-bottom text-sm table-fixed border-collapse">
                 <TableHeader className="sticky top-0 z-10 bg-slate-50/95 backdrop-blur-xs">
                   <TableRow className="border-b border-slate-200 text-slate-600 text-xs font-semibold">
@@ -2481,98 +2684,101 @@ function BillingPage() {
             />
           )}
 
-          {/* 6. Mobile & Tablet Only Summary Cards */}
-          <div className="block xl:hidden space-y-3.5">
-            {/* Bill Summary */}
-            <Card className="p-4 rounded-2xl bg-card border border-border shadow-xs">
-              <div className="text-base font-bold text-foreground mb-3">Bill Summary</div>
-              <div className="space-y-2 text-sm">
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Sub Total</span>
-                  <span className="font-medium text-foreground tabular-nums">₹{totals.sub.toFixed(2)}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground">Discount</span>
-                  <span className="font-medium text-amber-500 tabular-nums">₹{totals.disc.toFixed(2)}</span>
-                </div>
-                {f.gst && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-muted-foreground">GST (Included)</span>
-                    <span className="font-medium text-foreground tabular-nums">₹{totals.gst.toFixed(2)}</span>
+          {/* 6. Mobile & Tablet Only Summary & Payment Cards (Matches Mobile Mockup) */}
+          <div className="block xl:hidden space-y-3">
+            <div className="grid grid-cols-1 min-[380px]:grid-cols-2 gap-2.5">
+              {/* Bill Summary */}
+              <Card className="p-3 sm:p-4 rounded-2xl bg-card border border-border shadow-xs flex flex-col justify-between">
+                <div>
+                  <div className="text-sm sm:text-base font-bold text-foreground mb-2">Bill Summary</div>
+                  <div className="space-y-1.5 text-xs sm:text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground truncate">Sub Total</span>
+                      <span className="font-medium text-foreground tabular-nums">₹{totals.sub.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground truncate">Discount</span>
+                      <span className="font-medium text-amber-500 tabular-nums">₹{totals.disc.toFixed(2)}</span>
+                    </div>
+                    {f.gst && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground truncate">GST (Included)</span>
+                        <span className="font-medium text-foreground tabular-nums">₹{totals.gst.toFixed(2)}</span>
+                      </div>
+                    )}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground/70 truncate">Round Off</span>
+                      <span className="text-muted-foreground/70 tabular-nums">₹{totals.round.toFixed(2)}</span>
+                    </div>
                   </div>
-                )}
-                <div className="flex items-center justify-between">
-                  <span className="text-muted-foreground/70">Round Off</span>
-                  <span className="text-muted-foreground/70 tabular-nums">₹{totals.round.toFixed(2)}</span>
                 </div>
-                <hr className="border-border/60 my-2" />
-                <div className="flex items-center justify-between pt-0.5">
-                  <span className="font-bold text-foreground text-base">Grand Total</span>
-                  <span className="text-3xl font-extrabold text-[#00A86B] tracking-tight tabular-nums">
+                <div className="mt-2 pt-2 border-t border-border/60 flex items-center justify-between gap-1 bg-emerald-50/70 -mx-1 px-2 py-1.5 rounded-xl">
+                  <span className="font-bold text-foreground text-xs sm:text-sm">Grand Total</span>
+                  <span className="text-xl sm:text-2xl font-extrabold text-[#00A86B] tracking-tight tabular-nums">
                     ₹{totals.grand.toLocaleString("en-IN")}
                   </span>
                 </div>
-              </div>
-            </Card>
+              </Card>
 
-            {/* Payment Method */}
-            <Card className="p-4 rounded-2xl bg-card border border-border shadow-xs">
-              <div className="text-base font-bold text-foreground mb-3">Payment</div>
-              <div className="grid grid-cols-4 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPayment("cash")}
-                  className={cn(
-                    "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
-                    payment === "cash"
-                      ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
-                      : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Banknote className={cn("h-4 w-4 mb-1", payment === "cash" ? "text-emerald-600" : "text-muted-foreground")} />
-                  Cash
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPayment("online")}
-                  className={cn(
-                    "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
-                    payment === "online"
-                      ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
-                      : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <Smartphone className={cn("h-4 w-4 mb-1", payment === "online" ? "text-emerald-600" : "text-muted-foreground")} />
-                  Online
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setPayment("split"); setSplitOpen(true); }}
-                  className={cn(
-                    "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
-                    payment === "split"
-                      ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
-                      : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <GitFork className={cn("h-4 w-4 mb-1", payment === "split" ? "text-emerald-600" : "text-muted-foreground")} />
-                  Split
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPayment("loan")}
-                  className={cn(
-                    "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
-                    payment === "loan"
-                      ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
-                      : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <CreditCard className={cn("h-4 w-4 mb-1", payment === "loan" ? "text-emerald-600" : "text-muted-foreground")} />
-                  Credit
-                </button>
-              </div>
-            </Card>
+              {/* Payment Method */}
+              <Card className="p-3 sm:p-4 rounded-2xl bg-card border border-border shadow-xs">
+                <div className="text-sm sm:text-base font-bold text-foreground mb-2">Payment</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPayment("cash")}
+                    className={cn(
+                      "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
+                      payment === "cash"
+                        ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
+                        : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Banknote className={cn("h-4 w-4 mb-1", payment === "cash" ? "text-emerald-600" : "text-muted-foreground")} />
+                    Cash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPayment("online")}
+                    className={cn(
+                      "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
+                      payment === "online"
+                        ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
+                        : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Smartphone className={cn("h-4 w-4 mb-1", payment === "online" ? "text-emerald-600" : "text-muted-foreground")} />
+                    Online
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPayment("split"); setSplitOpen(true); }}
+                    className={cn(
+                      "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
+                      payment === "split"
+                        ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
+                        : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <GitFork className={cn("h-4 w-4 mb-1", payment === "split" ? "text-emerald-600" : "text-muted-foreground")} />
+                    Split
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPayment("loan")}
+                    className={cn(
+                      "flex flex-col items-center justify-center py-2.5 rounded-xl border text-xs font-medium transition-all cursor-pointer",
+                      payment === "loan"
+                        ? "border-emerald-500 bg-emerald-50/80 text-emerald-700 shadow-xs ring-1 ring-emerald-500/20"
+                        : "border-border bg-card hover:bg-muted text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <CreditCard className={cn("h-4 w-4 mb-1", payment === "loan" ? "text-emerald-600" : "text-muted-foreground")} />
+                    Credit
+                  </button>
+                </div>
+              </Card>
+            </div>
 
             {/* Action buttons on tablet */}
             <div className="space-y-2">
@@ -2828,6 +3034,16 @@ function BillingPage() {
       </div>
 
       <BarcodeScanner open={scanOpen} onOpenChange={setScanOpen} onDetected={onScan} mode="barcode" />
+
+      <InvoiceShareDialog
+        open={postShareOpen}
+        onOpenChange={setPostShareOpen}
+        sale={postShareSale}
+        printer={printer}
+        medicines={medicines}
+        tenantId={tenant?.id || getUser()?.tenantId || ""}
+        heading={postShareSale ? `Bill ${postShareSale.id} Saved — Print, PDF & QR Share` : undefined}
+      />
 
       {/* Clear Loan dialog */}
       {matched && (() => {

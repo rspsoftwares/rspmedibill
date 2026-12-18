@@ -19,6 +19,7 @@ import { actions, reloadStore } from "@/lib/store";
 import { sb_shopAdminLogin, sb_shopAdminChangePassword, type ShopAdminSession } from "@/lib/shop-auth-supabase";
 import { sb_shopUserLogin, type ShopUserSession } from "@/lib/employee-auth-supabase";
 import { toast } from "sonner";
+import { startOrResumeCatalogueSync } from "@/lib/catalogue-sync-triggers";
 import { AppTitleBar } from "@/components/app/AppTitleBar";
 
 export const Route = createFileRoute("/login")({
@@ -148,6 +149,7 @@ function LoginPage() {
     }
 
     actions.logLogin({ id: authUser.id, name: authUser.name });
+    startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => {});
     toast.success(`Welcome, ${authUser.name} · ${authUser.role} (${authUser.store})`);
     navigate({ to: "/" });
   };
@@ -269,6 +271,7 @@ function LoginPage() {
       setLoading(false);
       if (u) {
         actions.logLogin({ id: u.id, name: u.name });
+        startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => {});
         toast.success(`Welcome, ${u.name} · ${u.role}`);
         navigate({ to: "/" });
       } else {

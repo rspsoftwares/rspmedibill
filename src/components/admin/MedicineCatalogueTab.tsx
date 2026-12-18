@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -149,44 +149,58 @@ export function MedicineCatalogueTab() {
     }
   }, []);
 
-  // ── Load Data ───────────────────────────────────────────────────────────────
+  const loadAbortRef = useRef<AbortController | null>(null);
+
+  // ── Load Metrics Once on Mount / Mutation ───────────────────────────────────
+  const loadMetrics = useCallback(async () => {
+    try {
+      const metricsData = await fetchCatalogueMetrics();
+      if (metricsData) setMetrics(metricsData);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  // ── Load Data (Abort-Safe, Lightweight List Columns) ───────────────────────
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     setLoading(true);
     try {
-      const [metricsData, catalogueData] = await Promise.all([
-        fetchCatalogueMetrics(),
-        fetchCatalogueMedicines({
-          page,
-          pageSize,
-          search: committedSearch,
-          types: typeFilter,
-          dosage_form: dosageFormFilter,
-          ethical_generic_classification: classificationFilter,
-          prescription_requirement: prescriptionFilter,
-          manufacturer: manufacturerFilter,
-          strength: strengthFilter,
-          component_in_pack: componentInPackFilter,
-          pack_size: packSizeFilter,
-          pack_unit: packUnitFilter,
-          therapeutic_class: therapeuticClassFilter,
-          listing_status: listingStatusFilter,
-          marketing_company: marketingCompanyFilter,
-        }),
-      ]);
+      const catalogueData = await fetchCatalogueMedicines({
+        page,
+        pageSize,
+        search: committedSearch,
+        types: typeFilter,
+        dosage_form: dosageFormFilter,
+        ethical_generic_classification: classificationFilter,
+        prescription_requirement: prescriptionFilter,
+        manufacturer: manufacturerFilter,
+        strength: strengthFilter,
+        component_in_pack: componentInPackFilter,
+        pack_size: packSizeFilter,
+        pack_unit: packUnitFilter,
+        therapeutic_class: therapeuticClassFilter,
+        listing_status: listingStatusFilter,
+        marketing_company: marketingCompanyFilter,
+        signal: controller.signal,
+      });
 
-      if (metricsData) {
-        setMetrics(metricsData);
-      }
+      if (controller.signal.aborted) return;
 
       if (catalogueData && catalogueData.medicines) {
         setMedicines(catalogueData.medicines);
         setTotalCount(catalogueData.totalCount);
       }
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("[catalogue] loadData error:", err);
       toast.error("Failed to fetch medicine catalogue records.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [
     page,
@@ -207,9 +221,23 @@ export function MedicineCatalogueTab() {
   ]);
 
   useEffect(() => {
-    loadData();
+    loadMetrics();
     loadFilterOptions();
-  }, [loadData, loadFilterOptions]);
+  }, [loadMetrics, loadFilterOptions]);
+
+  useEffect(() => {
+    loadData();
+    return () => loadAbortRef.current?.abort();
+  }, [loadData]);
+
+  // 300ms Debounce for Super Admin search bar
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setCommittedSearch(searchQuery);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   // ── Filter Triggers ─────────────────────────────────────────────────────────
   const handleApplyFilters = () => {
@@ -246,6 +274,7 @@ export function MedicineCatalogueTab() {
         toast.success(`Deleted ${deletingMedicine.brand_name} from catalogue.`);
         setDeletingMedicine(null);
         loadData();
+        loadMetrics();
         loadFilterOptions();
       } else {
         toast.error(res.error || "Failed to delete medicine.");
@@ -278,7 +307,7 @@ export function MedicineCatalogueTab() {
         setMetrics({ total: 0, active: 0, imported: 0, edited: 0, deleted: 0 });
         setMedicines([]);
         setTotalCount(0);
-        await Promise.all([loadData(), loadFilterOptions()]);
+        await Promise.all([loadData(), loadMetrics(), loadFilterOptions()]);
       } else {
         toast.error(res.error || "Failed to reset medicine catalogue.");
       }
@@ -315,6 +344,7 @@ export function MedicineCatalogueTab() {
         onImportComplete={() => {
           setViewMode("list");
           loadData();
+          loadMetrics();
           loadFilterOptions();
         }}
       />
@@ -1051,6 +1081,7 @@ export function MedicineCatalogueTab() {
           medicine={editingMedicine}
           onSuccess={() => {
             loadData();
+            loadMetrics();
             loadFilterOptions();
           }}
         />
@@ -1203,6 +1234,7 @@ export function MedicineCatalogueTab() {
         onOpenChange={setOpenImportModal}
         onSuccess={() => {
           loadData();
+          loadMetrics();
           loadFilterOptions();
         }}
       />

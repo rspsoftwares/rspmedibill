@@ -22,6 +22,7 @@ import { actions, useStore } from "@/lib/store";
 import type { Sale, SaleItem } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { getUser, CAN } from "@/lib/auth";
+import { ExpandableMobileCard, ResponsiveFilterBar } from "@/components/app/ResponsiveUI";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app/sales-returns")({
@@ -428,11 +429,12 @@ function SalesReturnsPage() {
 
         {/* ── TAB 1: Sales Invoices with Return Status & Action ─────────────── */}
         <TabsContent value="invoices" className="space-y-4">
-          <Card className="p-4 space-y-3">
+          <Card className="p-3 sm:p-4 space-y-3">
             {/* Filter controls */}
-            <div className="flex flex-wrap gap-2.5 items-center justify-between">
-              <div className="flex flex-wrap gap-2.5 items-center flex-1 min-w-[280px]">
-                <div className="relative min-w-[240px] flex-1 max-w-sm">
+            <ResponsiveFilterBar
+              activeFilterCount={(datePeriod !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0)}
+              search={
+                <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
                     className="pl-9 h-9 text-xs"
@@ -441,72 +443,124 @@ function SalesReturnsPage() {
                     onChange={(e) => setSalesSearchQuery(e.target.value)}
                   />
                 </div>
+              }
+              filters={
+                <>
+                  <Select value={datePeriod} onValueChange={(v) => setDatePeriod(v as DatePeriod)}>
+                    <SelectTrigger className="w-full sm:w-36 h-9 text-xs bg-white">
+                      <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                      <SelectValue placeholder="Period" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Time</SelectItem>
+                      <SelectItem value="today">Today</SelectItem>
+                      <SelectItem value="yesterday">Yesterday</SelectItem>
+                      <SelectItem value="week">Last 7 Days</SelectItem>
+                      <SelectItem value="month">This Month</SelectItem>
+                      <SelectItem value="custom">Custom Range</SelectItem>
+                    </SelectContent>
+                  </Select>
 
-                <Select value={datePeriod} onValueChange={(v) => setDatePeriod(v as DatePeriod)}>
-                  <SelectTrigger className="w-36 h-9 text-xs">
-                    <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                    <SelectValue placeholder="Period" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Time</SelectItem>
-                    <SelectItem value="today">Today</SelectItem>
-                    <SelectItem value="yesterday">Yesterday</SelectItem>
-                    <SelectItem value="week">Last 7 Days</SelectItem>
-                    <SelectItem value="month">This Month</SelectItem>
-                    <SelectItem value="custom">Custom Range</SelectItem>
-                  </SelectContent>
-                </Select>
+                  {datePeriod === "custom" && (
+                    <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
+                      <Input
+                        type="date"
+                        className="h-9 text-xs w-full sm:w-36 bg-white"
+                        value={customFrom}
+                        onChange={(e) => setCustomFrom(e.target.value)}
+                      />
+                      <Input
+                        type="date"
+                        className="h-9 text-xs w-full sm:w-36 bg-white"
+                        value={customTo}
+                        onChange={(e) => setCustomTo(e.target.value)}
+                      />
+                    </div>
+                  )}
 
-                {datePeriod === "custom" && (
-                  <div className="flex items-center gap-1.5">
-                    <Input
-                      type="date"
-                      className="h-9 text-xs w-36"
-                      value={customFrom}
-                      onChange={(e) => setCustomFrom(e.target.value)}
-                    />
-                    <span className="text-xs text-muted-foreground">to</span>
-                    <Input
-                      type="date"
-                      className="h-9 text-xs w-36"
-                      value={customTo}
-                      onChange={(e) => setCustomTo(e.target.value)}
-                    />
-                  </div>
-                )}
+                  <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as ReturnStatusFilter)}>
+                    <SelectTrigger className="w-full sm:w-40 h-9 text-xs bg-white">
+                      <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                      <SelectValue placeholder="Return Status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Return Statuses</SelectItem>
+                      <SelectItem value="not_returned">Not Returned</SelectItem>
+                      <SelectItem value="partially_returned">Partially Returned</SelectItem>
+                      <SelectItem value="fully_returned">Fully Returned</SelectItem>
+                    </SelectContent>
+                  </Select>
 
-                <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as ReturnStatusFilter)}>
-                  <SelectTrigger className="w-40 h-9 text-xs">
-                    <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                    <SelectValue placeholder="Return Status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Return Statuses</SelectItem>
-                    <SelectItem value="not_returned">Not Returned</SelectItem>
-                    <SelectItem value="partially_returned">Partially Returned</SelectItem>
-                    <SelectItem value="fully_returned">Fully Returned</SelectItem>
-                  </SelectContent>
-                </Select>
+                  {(salesSearchQuery || datePeriod !== "all" || statusFilter !== "all") && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 text-xs"
+                      onClick={() => {
+                        setSalesSearchQuery("");
+                        setDatePeriod("all");
+                        setStatusFilter("all");
+                      }}
+                    >
+                      Reset
+                    </Button>
+                  )}
+                </>
+              }
+            />
 
-                {(salesSearchQuery || datePeriod !== "all" || statusFilter !== "all") && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-9 text-xs"
-                    onClick={() => {
-                      setSalesSearchQuery("");
-                      setDatePeriod("all");
-                      setStatusFilter("all");
-                    }}
-                  >
-                    Reset
-                  </Button>
-                )}
-              </div>
+            {/* Mobile Invoice Cards (< md) */}
+            <div className="md:hidden space-y-2.5">
+              {invoicesWithReturnInfo.length === 0 && (
+                <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                  No invoices match the selected search and filter criteria.
+                </div>
+              )}
+              {invoicesWithReturnInfo.map((inv) => {
+                const dateDisplay = (() => {
+                  try {
+                    return inv.sale.date ? new Date(inv.sale.date).toLocaleDateString("en-IN") : "—";
+                  } catch {
+                    return inv.sale.date || "—";
+                  }
+                })();
+                return (
+                  <ExpandableMobileCard
+                    key={inv.sale.id}
+                    title={<span className="font-mono text-xs sm:text-sm font-bold">{inv.sale.id}</span>}
+                    subtitle={`${inv.sale.customerName || "Walk-in"}${inv.sale.phone ? ` · ${inv.sale.phone}` : ""}`}
+                    badge={
+                      <Badge variant="outline" className={inv.badgeClass}>
+                        {inv.statusLabel}
+                      </Badge>
+                    }
+                    primaryMetric={`₹${Number(inv.sale.grand || 0).toLocaleString("en-IN")}`}
+                    secondaryMetric={dateDisplay}
+                    meta={[
+                      { label: "Returned", value: `₹${inv.totalReturned.toFixed(2)}` },
+                      { label: "Returnable", value: `₹${inv.returnableBalance.toFixed(2)}` },
+                    ]}
+                    actions={
+                      <Button
+                        size="sm"
+                        variant={inv.returnableBalance > 0 ? "default" : "outline"}
+                        className="h-7 px-2.5 gap-1 text-[11px]"
+                        disabled={inv.returnableBalance <= 0 || !canCreate}
+                        onClick={() => {
+                          selectSale(inv.sale);
+                          setCreateOpen(true);
+                        }}
+                      >
+                        <RotateCcw className="h-3 w-3" /> Return
+                      </Button>
+                    }
+                  />
+                );
+              })}
             </div>
 
-            {/* Invoices Table */}
-            <div className="overflow-x-auto">
+            {/* Invoices Table (Desktop md+) */}
+            <div className="hidden md:block overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -587,10 +641,10 @@ function SalesReturnsPage() {
 
         {/* ── TAB 2: Return History ────────────────────────────────────────── */}
         <TabsContent value="history" className="space-y-4">
-          <Card className="p-4 space-y-3">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
+          <Card className="p-3 sm:p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
               <div className="text-sm font-semibold">Processed Returns</div>
-              <div className="relative min-w-[220px]">
+              <div className="relative w-full sm:w-64">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                 <Input
                   className="pl-9 h-9 text-xs"
@@ -600,7 +654,55 @@ function SalesReturnsPage() {
                 />
               </div>
             </div>
-            <div className="overflow-x-auto">
+
+            {/* Mobile Return History Cards (< md) */}
+            <div className="md:hidden space-y-2.5">
+              {filteredReturns.length === 0 && (
+                <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+                  No returns recorded yet.
+                </div>
+              )}
+              {filteredReturns.map((r) => {
+                const dateStr = (() => {
+                  try {
+                    return r.returnDate ? new Date(r.returnDate).toLocaleString("en-IN") : "—";
+                  } catch {
+                    return r.returnDate || "—";
+                  }
+                })();
+                const retAmt = Number(r.returnAmount) || 0;
+                const gstAmt = Number(r.gstAmount) || 0;
+                return (
+                  <ExpandableMobileCard
+                    key={r.id}
+                    title={r.returnNo}
+                    subtitle={`${r.customerName || "Walk-in"} · Inv: ${r.originalSaleId}`}
+                    primaryMetric={<span className="text-destructive">₹{retAmt.toFixed(2)}</span>}
+                    secondaryMetric={dateStr}
+                    meta={[
+                      { label: "Items", value: String((r.items ?? []).length) },
+                      { label: "GST", value: `₹${gstAmt.toFixed(2)}` },
+                    ]}
+                    details={
+                      <div className="space-y-1.5">
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase block">Reason</span>
+                          <span className="text-slate-700">{r.reason || "—"}</span>
+                        </div>
+                        {(r.items ?? []).map((it: any, i: number) => (
+                          <div key={i} className="flex justify-between text-[11px] border-t pt-1">
+                            <span className="truncate mr-2 font-medium">{it.medicineName || "—"} ({it.returnedQty ?? 0})</span>
+                            <span className="font-mono shrink-0">₹{Number(it.returnAmount || 0).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    }
+                  />
+                );
+              })}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>

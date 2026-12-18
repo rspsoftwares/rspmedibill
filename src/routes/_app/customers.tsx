@@ -15,6 +15,7 @@ import { actions, useStore } from "@/lib/store";
 import { useTenant } from "@/lib/tenant";
 import { getUser } from "@/lib/auth";
 import { BulkImportDialog } from "@/components/app/BulkImportDialog";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app/customers")({
@@ -97,33 +98,33 @@ function CustomersPage() {
   };
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
-      <div className="flex items-end justify-between gap-3 flex-wrap">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <Users className="h-6 w-6 text-primary" /> Customers
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Users className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Customers
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs sm:text-sm text-muted-foreground">
             {customers.length} customers · new numbers on the bill screen are auto-saved here
           </p>
         </div>
-        <div className="flex gap-2 flex-wrap items-center">
+        <div className="grid grid-cols-2 sm:flex gap-2 items-center">
           <Button
             variant="outline"
             size="sm"
             onClick={() => loadData(true)}
             disabled={loading || refreshing}
-            className="h-9 gap-1.5"
+            className="h-9 gap-1.5 text-xs"
             title="Refresh customers from database"
           >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin text-primary" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-primary" : ""}`} />
             Refresh
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)} className="h-9">
-            <FileSpreadsheet className="h-4 w-4 mr-1.5" /> Bulk Import
+          <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)} className="h-9 text-xs">
+            <FileSpreadsheet className="h-3.5 w-3.5 mr-1.5" /> Bulk Import
           </Button>
-          <Button size="sm" onClick={() => setOpen(true)} className="h-9">
-            <Plus className="h-4 w-4 mr-1.5" /> Add Customer
+          <Button size="sm" onClick={() => setOpen(true)} className="h-9 text-xs col-span-2 sm:col-span-1">
+            <Plus className="h-3.5 w-3.5 mr-1.5" /> Add Customer
           </Button>
         </div>
       </div>
@@ -140,17 +141,60 @@ function CustomersPage() {
         </div>
       )}
 
-      <Card className="p-4 space-y-3">
+      <Card className="p-3 sm:p-4 space-y-3">
         <div className="relative max-w-md">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            className="pl-9"
+            className="pl-9 h-9"
             placeholder="Search by name or phone…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
-        <div className="overflow-x-auto">
+
+        {/* Mobile Expandable Card View (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {loading && (
+            <div className="py-8 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" /> Loading customers...
+            </div>
+          )}
+          {!loading && filtered.map((c) => (
+            <ExpandableMobileCard
+              key={c.id}
+              title={c.name}
+              subtitle={c.phone || "No phone"}
+              primaryMetric={`₹${c.spent.toLocaleString("en-IN")}`}
+              secondaryMetric={c.balance ? `Due: ₹${c.balance}` : "No due"}
+              meta={[
+                { label: "Visits", value: String(c.visits) },
+                { label: "Doctor", value: c.doctor ?? "—" },
+              ]}
+              actions={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 px-2.5 text-[11px] gap-1 text-destructive border-rose-200"
+                  onClick={async () => {
+                    if (!confirm(`Delete customer ${c.name}?`)) return;
+                    const res = await actions.deleteCustomer(c.id);
+                    if (res?.error) toast.error(`Database delete error: ${res.error}`);
+                    else toast.success("Customer deleted");
+                  }}
+                >
+                  <Trash2 className="h-3 w-3" /> Delete
+                </Button>
+              }
+            />
+          ))}
+          {!loading && filtered.length === 0 && (
+            <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+              No customers found.
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

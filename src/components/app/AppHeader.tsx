@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Calendar, Bell, UserCog, Settings2, Menu, AlertTriangle,
   PauseCircle, CalendarClock, ChevronDown, Lock, LogOut,
   LayoutGrid, Plus, Receipt, FileSpreadsheet, Camera, HelpCircle,
   Printer, Check, FileText, Store, Building2, User,
-  PanelLeftClose, PanelLeftOpen
+  PanelLeftClose, PanelLeftOpen, X
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -25,19 +25,25 @@ import { Sheet, SheetContent, SheetTrigger, SheetHeader, SheetTitle } from "@/co
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { getUser, logout, updateStoredUser } from "@/lib/auth";
 import { actions, useStore } from "@/lib/store";
-import { useFeatures, useTenant } from "@/lib/tenant";
+import { TYPE_COPY, useFeatures, useTenant } from "@/lib/tenant";
 import { toast } from "sonner";
 import { SidebarNav, useCollapsed } from "./AppSidebar";
+import { getRouteMeta } from "./MobileBottomNav";
 
 export function AppHeader() {
   const [user, setUser] = useState<ReturnType<typeof getUser>>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [collapsed, setCollapsed] = useCollapsed();
   const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   const tenant = useTenant();
+  const copy = TYPE_COPY[tenant.type] ?? TYPE_COPY.Medical;
+  const routeMeta = useMemo(() => getRouteMeta(pathname, copy.items), [pathname, copy.items]);
+  const RouteIcon = routeMeta.icon;
   const medicines = useStore((s) => s.medicines);
   const employees = useStore((s) => s.employees);
   const held = useStore((s) => s.held);
@@ -48,6 +54,10 @@ export function AppHeader() {
     const u = getUser();
     setUser(u);
   }, []);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
 
   const notifications = useMemo(() => {
     const list: { type: "low" | "expiry" | "held"; title: string; sub: string }[] = [];
@@ -135,9 +145,9 @@ export function AppHeader() {
 
   return (
     <>
-      <header className="h-14 shrink-0 border-b border-slate-200 bg-white flex items-center justify-between px-3 md:px-4 select-none z-20">
-        {/* Left Area: Sidebar Toggle + Shop Brand (Logo, Primary Brand Name, Shop Name) */}
-        <div className="flex items-center gap-2.5 sm:gap-3">
+      <header className="h-13 lg:h-14 shrink-0 border-b border-[#082240] lg:border-slate-200 bg-[#0B2C52] lg:bg-white text-white lg:text-slate-800 flex items-center justify-between px-2.5 sm:px-3 md:px-4 select-none z-20">
+        {/* Left Area: Mobile Hamburger Drawer + Brand (Mobile Navy) OR Collapse + Store Name (Desktop White) */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Desktop Sidebar Collapse/Expand Toggle */}
           <button
             type="button"
@@ -150,26 +160,81 @@ export function AppHeader() {
           </button>
 
           {/* Mobile Menu Drawer */}
-          <Sheet>
+          <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
             <SheetTrigger asChild>
-              <Button variant="ghost" size="icon" className="lg:hidden h-9 w-9 text-slate-600">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Open navigation menu"
+                className="lg:hidden h-9 w-9 text-white hover:bg-white/10 hover:text-white shrink-0"
+              >
                 <Menu className="h-5 w-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="p-0 w-64 flex flex-col bg-[#F4F7FB]">
+            <SheetContent side="left" className="p-0 w-72 max-w-[85vw] flex flex-col bg-[#F4F7FB] [&>button:first-child]:hidden">
               <SheetHeader className="sr-only">
                 <SheetTitle>Navigation Menu</SheetTitle>
               </SheetHeader>
-              <div className="p-3 border-b border-slate-200 flex items-center gap-2.5">
-                <img src="/rspmedibill-logo.jpeg" alt="RSP MediBill" className="h-8 w-8 object-contain" />
-                <span className="font-bold text-sm text-slate-900">RSP MediBill</span>
+              <div className="px-3 py-3 border-b border-[#082240] bg-[#0B2C52] text-white flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-full bg-white p-1 flex items-center justify-center shrink-0">
+                    <img src="/rspmedibill-logo.jpeg" alt="RSP MediBill" className="h-full w-full object-contain rounded-full" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm leading-tight truncate">RSP MediBill®</div>
+                    <div className="text-[10.5px] text-slate-300 truncate">{tenant.name || user?.store || "Pharmacy"}</div>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => setMobileNavOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="h-8 w-8 rounded-lg text-white/80 hover:text-white hover:bg-white/10 shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </Button>
               </div>
-              <SidebarNav />
+              <SidebarNav onNavigate={() => setMobileNavOpen(false)} />
+              <div className="border-t border-slate-200 bg-white p-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    logout();
+                    navigate({ to: "/login" });
+                  }}
+                  className="flex items-center gap-2.5 rounded-lg py-2.5 px-3 text-xs font-bold text-[#EF4444] hover:bg-red-50 transition-colors cursor-pointer outline-none w-full"
+                >
+                  <LogOut className="h-4 w-4 shrink-0" />
+                  <span>Logout</span>
+                </button>
+              </div>
             </SheetContent>
           </Sheet>
 
-          {/* Logo & Shop Branding: RSP MediBill bold + Shiva Medical shop name */}
-          <div className="flex items-center gap-2.5">
+          {/* Mobile Brand Mark on Navy Header */}
+          <div className="flex lg:hidden items-center gap-2 min-w-0">
+            <div className="h-8 w-8 rounded-full bg-white p-0.5 flex items-center justify-center shrink-0 shadow-xs">
+              <img
+                src="/rspmedibill-logo.jpeg"
+                alt="RSP MediBill"
+                className="h-full w-full object-contain rounded-full"
+              />
+            </div>
+            <div className="leading-tight min-w-0">
+              <div className="text-[13.5px] font-bold text-white tracking-tight truncate">
+                RSP MediBill®
+              </div>
+              <div className="text-[9.5px] text-slate-200/85 truncate">
+                Developed by RSP Softwares
+              </div>
+            </div>
+          </div>
+
+          {/* Desktop Logo & Shop Branding */}
+          <div className="hidden lg:flex items-center gap-2.5">
             <div className="h-9 w-9 rounded-lg bg-white border border-slate-200 p-1 flex items-center justify-center shrink-0 shadow-2xs">
               <img
                 src="/rspmedibill-logo.jpeg"
@@ -182,17 +247,16 @@ export function AppHeader() {
                 <Store className="h-3 w-3 text-emerald-600 shrink-0" />
                 <span className="text-slate-700">{tenant.name || user?.store || "Shiva Medical"}</span>
               </div>
-
             </div>
           </div>
         </div>
 
         {/* Right Area: Date Picker, Notifications, Quick Actions, Profile */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
-          {/* Date Selector Pill */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Date Selector Pill (Desktop) */}
           <button
             type="button"
-            className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-2xs transition-colors cursor-pointer"
+            className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 shadow-2xs transition-colors cursor-pointer"
           >
             <Calendar className="h-3.5 w-3.5 text-slate-500" />
             <span>{formattedDate}</span>
@@ -204,7 +268,7 @@ export function AppHeader() {
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="relative h-8.5 w-8.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-center text-slate-600 shadow-2xs transition-colors cursor-pointer"
+                className="relative h-8.5 w-8.5 rounded-lg border border-white/15 lg:border-slate-200 bg-white/10 lg:bg-white hover:bg-white/20 lg:hover:bg-slate-50 flex items-center justify-center text-white lg:text-slate-600 shadow-2xs transition-colors cursor-pointer"
                 aria-label="Notifications"
               >
                 <Bell className="h-4 w-4" />
@@ -215,7 +279,7 @@ export function AppHeader() {
                 )}
               </button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80 p-0 shadow-lg bg-white border-slate-200">
+            <PopoverContent align="end" className="w-[calc(100vw-1rem)] sm:w-80 p-0 shadow-lg bg-white border-slate-200">
               <div className="p-3 border-b border-slate-100 flex items-center justify-between bg-slate-50">
                 <span className="font-semibold text-xs text-slate-900">Notifications</span>
                 <Badge variant="secondary" className="text-[10px] font-mono px-1.5 py-0">
@@ -321,12 +385,12 @@ export function AppHeader() {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer outline-none border border-transparent hover:border-slate-200"
+                className="flex items-center gap-2 p-0.5 lg:pl-1 lg:pr-2 lg:py-1 rounded-full lg:rounded-lg hover:bg-white/10 lg:hover:bg-slate-50 transition-colors cursor-pointer outline-none border border-transparent lg:hover:border-slate-200"
               >
-                <div className="h-7 w-7 rounded-full bg-[#1D4ED8] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+                <div className="h-8 w-8 lg:h-7 lg:w-7 rounded-full bg-[#1D4ED8] ring-2 ring-white/35 lg:ring-0 text-white flex items-center justify-center font-bold text-xs shadow-xs">
                   {initials}
                 </div>
-                <div className="text-left hidden sm:block leading-tight">
+                <div className="text-left hidden lg:block leading-tight">
                   <div className="text-xs font-semibold text-slate-800 truncate max-w-[110px]">
                     {user?.name || "Nagabhusan"}
                   </div>
@@ -334,7 +398,7 @@ export function AppHeader() {
                     {user?.role || "ADMIN"}
                   </div>
                 </div>
-                <ChevronDown className="h-3 w-3 text-slate-400" />
+                <ChevronDown className="hidden lg:block h-3 w-3 text-slate-400" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52 text-xs bg-white border-slate-200 shadow-md">
@@ -363,6 +427,34 @@ export function AppHeader() {
           </DropdownMenu>
         </div>
       </header>
+
+      {/* Mobile Sub-Header Context Strip: Shop Name + Active Page Title + Date Pill */}
+      <div className="lg:hidden shrink-0 bg-white border-b border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 select-none z-10">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="h-8 w-8 rounded-lg bg-white border border-slate-200 p-0.5 flex items-center justify-center shrink-0 shadow-2xs">
+            <img
+              src="/rspmedibill-logo.jpeg"
+              alt="Shop"
+              className="h-full w-full object-contain"
+            />
+          </div>
+          <div className="min-w-0 leading-tight">
+            <div className="flex items-center gap-1 text-[13px] font-bold text-slate-900 truncate">
+              <Store className="h-3 w-3 text-emerald-600 shrink-0" />
+              <span className="truncate">{tenant.name || user?.store || "Shiva Medical"}</span>
+            </div>
+            <div className="flex items-center gap-1 text-[11px] font-medium text-slate-600 truncate">
+              <RouteIcon className="h-3 w-3 text-slate-500 shrink-0" />
+              <span className="truncate">{routeMeta.title}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 shrink-0">
+          <Calendar className="h-3 w-3 text-slate-500 shrink-0" />
+          <span className="whitespace-nowrap">{formattedDate}</span>
+        </div>
+      </div>
 
       {/* Change Password Dialog */}
       <Dialog open={passwordOpen} onOpenChange={setPasswordOpen}>

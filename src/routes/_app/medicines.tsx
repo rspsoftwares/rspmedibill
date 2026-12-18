@@ -22,6 +22,7 @@ import {
   Boxes, AlertTriangle, Clock, ArrowUpDown, MoreHorizontal, MapPin, RotateCcw, Settings,
 } from "lucide-react";
 import { actions, useStore } from "@/lib/store";
+import { ExpandableMobileCard, ResponsiveFilterBar } from "@/components/app/ResponsiveUI";
 import { useTenant } from "@/lib/tenant";
 import { getUser } from "@/lib/auth";
 import type { Medicine } from "@/data/medicines";
@@ -557,22 +558,22 @@ function MedicinesPage() {
   };
 
   return (
-    <div className="p-4 sm:p-6 space-y-5 select-none">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4 sm:space-y-5 select-none">
       {/* ── Top Header Bar ── */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4">
         <div className="flex items-center gap-3">
-          <div className="h-12 w-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0 shadow-xs">
-            <Pill className="h-6 w-6" />
+          <div className="h-10 w-10 sm:h-12 sm:w-12 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 flex items-center justify-center shrink-0 shadow-xs">
+            <Pill className="h-5 w-5 sm:h-6 sm:w-6" />
           </div>
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">Medicine Master</h1>
-            <p className="text-xs text-muted-foreground mt-0.5">
+          <div className="min-w-0">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground truncate">Medicine Master</h1>
+            <p className="text-xs text-muted-foreground mt-0.5 truncate">
               Manage medicines, batch, MRP, GST and stock
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -582,7 +583,7 @@ function MedicinesPage() {
             }}
             className="gap-1.5 h-9 rounded-lg text-xs font-medium border-border"
           >
-            <Camera className="h-4 w-4 text-muted-foreground" /> Add from Photo
+            <Camera className="h-4 w-4 text-muted-foreground" /> Photo
           </Button>
           <Button
             variant="outline"
@@ -598,30 +599,32 @@ function MedicinesPage() {
           <Button
             size="sm"
             onClick={openAdd}
-            className="gap-1.5 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs"
+            className="gap-1.5 h-9 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs col-span-2 sm:col-span-1"
           >
             <Plus className="h-4 w-4" /> Add Medicine
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            onClick={() => setEntrySettingsOpen(true)}
-            className="h-9 w-9 rounded-lg border-border text-muted-foreground hover:text-foreground"
-            title="Medicine Entry Field Settings"
-            aria-label="Medicine Entry Field Settings"
-          >
-            <Settings className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={handleDownloadInventory}
-            className="h-9 w-9 text-muted-foreground hover:text-foreground"
-            title="Download Inventory Excel"
-          >
-            <Download className="h-4 w-4" />
-          </Button>
+          <div className="col-span-2 sm:col-span-1 flex items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={() => setEntrySettingsOpen(true)}
+              className="h-9 w-9 rounded-lg border-border text-muted-foreground hover:text-foreground"
+              title="Medicine Entry Field Settings"
+              aria-label="Medicine Entry Field Settings"
+            >
+              <Settings className="h-4 w-4" />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={handleDownloadInventory}
+              className="h-9 w-9 text-muted-foreground hover:text-foreground"
+              title="Download Inventory Excel"
+            >
+              <Download className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -632,10 +635,11 @@ function MedicinesPage() {
         settings={entrySettings}
         suppliers={suppliers}
         existingMedicines={meds}
+        medicineTypes={distinctTypes}
       />
 
       {/* ── 4 Key Metric Stat Cards ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
         {/* Total Medicines */}
         <Card className="p-4 flex items-center gap-3.5 bg-blue-50/40 dark:bg-blue-950/20 border-blue-100 dark:border-blue-900/40">
           <div className="h-11 w-11 rounded-xl bg-blue-600/10 text-blue-600 flex items-center justify-center shrink-0">
@@ -691,65 +695,163 @@ function MedicinesPage() {
 
       {/* ── Compact Filter Toolbar (Search + Medicine Type + Added Date) ── */}
       <Card className="p-3 border shadow-2xs">
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Search Bar */}
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-            <Input
-              className="pl-9 h-8.5 text-xs rounded-lg bg-background"
-              placeholder="Search by Medicine ID (ACA0002), name, composition, batch, supplier, MFR..."
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+        <ResponsiveFilterBar
+          activeFilterCount={(typeFilter !== "all" ? 1 : 0) + (dateFilter !== "all" ? 1 : 0)}
+          search={
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <Input
+                className="pl-9 h-9 text-xs rounded-lg bg-background"
+                placeholder="Search ID, name, composition, batch, supplier, MFR..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          }
+          filters={
+            <>
+              <div className="w-full sm:w-44">
+                <Select value={typeFilter} onValueChange={setTypeFilter}>
+                  <SelectTrigger className="h-9 text-xs bg-white">
+                    <SelectValue placeholder="All Medicine Types" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-60">
+                    <SelectItem value="all">All Medicine Types</SelectItem>
+                    {distinctTypes.map((t) => (
+                      <SelectItem key={t} value={t}>
+                        {t}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-          {/* Medicine Type */}
-          <div className="w-full sm:w-44">
-            <Select value={typeFilter} onValueChange={setTypeFilter}>
-              <SelectTrigger className="h-8.5 text-xs">
-                <SelectValue placeholder="All Medicine Types" />
-              </SelectTrigger>
-              <SelectContent className="max-h-60">
-                <SelectItem value="all">All Medicine Types</SelectItem>
-                {distinctTypes.map((t) => (
-                  <SelectItem key={t} value={t}>
-                    {t}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+              <div className="w-full sm:w-40">
+                <Select value={dateFilter} onValueChange={setDateFilter}>
+                  <SelectTrigger className="h-9 text-xs bg-white">
+                    <SelectValue placeholder="All Added Dates" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Added Dates</SelectItem>
+                    <SelectItem value="today">Today Added</SelectItem>
+                    <SelectItem value="yesterday">Yesterday Added</SelectItem>
+                    <SelectItem value="last7">Last 7 Days</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
 
-          {/* Added Date */}
-          <div className="w-full sm:w-40">
-            <Select value={dateFilter} onValueChange={setDateFilter}>
-              <SelectTrigger className="h-8.5 text-xs">
-                <SelectValue placeholder="All Added Dates" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Added Dates</SelectItem>
-                <SelectItem value="today">Today Added</SelectItem>
-                <SelectItem value="yesterday">Yesterday Added</SelectItem>
-                <SelectItem value="last7">Last 7 Days</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {hasActiveFilters && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={resetFilters}
-              className="h-8.5 px-2.5 text-xs gap-1.5 text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
-            >
-              <RotateCcw className="h-3 w-3" /> Clear
-            </Button>
-          )}
-        </div>
+              {hasActiveFilters && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={resetFilters}
+                  className="h-9 px-2.5 text-xs gap-1.5 text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/30 shrink-0"
+                >
+                  <RotateCcw className="h-3 w-3" /> Clear
+                </Button>
+              )}
+            </>
+          }
+        />
       </Card>
 
-      {/* ── Medicine Master Table (Separate Stock & Unit Columns) ── */}
-      <Card className="border shadow-2xs overflow-hidden">
+      {/* ── Mobile Card List (< md) ── */}
+      <div className="md:hidden space-y-2.5">
+        {filtered.map((m) => {
+          const info = parsePackInfo(m);
+          const stockNum = Number(m.stock) || 0;
+          const isLow = stockNum <= 15;
+          const hasLoc = Boolean(m.rack || (m.box_no && m.box_no !== "Branded" && m.box_no !== "Generic" && m.box_no !== "Local"));
+          const loc = hasLoc ? formatStorageLocation(m, undefined, storageRules) : "Unassigned";
+          const packs = info.packSize > 1 ? Math.floor(stockNum / info.packSize) : stockNum;
+          const extra = info.packSize > 1 ? stockNum % info.packSize : 0;
+
+          return (
+            <ExpandableMobileCard
+              key={m.id}
+              title={m.name}
+              subtitle={`${m.company || "—"} · Batch: ${m.batch || "—"}`}
+              badge={
+                <span
+                  className={cn(
+                    "inline-flex items-center px-2 py-0.5 rounded-full font-bold text-[10px] text-white",
+                    isLow ? "bg-rose-600" : "bg-emerald-600",
+                  )}
+                >
+                  {stockNum} stock
+                </span>
+              }
+              primaryMetric={`₹${Number(m.mrp).toFixed(2)}`}
+              secondaryMetric={`Exp: ${m.expiry || "—"}`}
+              meta={[
+                { label: "Type", value: m.type || "—" },
+                { label: "Unit / Pack", value: `${m.units?.trim() || "—"} · ${m.pack ?? "—"}` },
+                { label: "Qty", value: extra > 0 ? `${packs}+${extra}` : String(packs) },
+              ]}
+              actions={
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-[11px] gap-1"
+                    onClick={() => openEdit(m)}
+                  >
+                    <Pencil className="h-3 w-3" /> Edit
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-[11px] gap-1 text-rose-600 border-rose-200"
+                    onClick={() => setMedicineToDelete(m)}
+                  >
+                    <Trash2 className="h-3 w-3" /> Delete
+                  </Button>
+                </>
+              }
+              details={
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">Medicine ID</span>
+                    <span className="font-mono font-medium text-slate-800">{m.code ?? m.id}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">Supplier</span>
+                    <span className="font-medium text-slate-800 truncate block">{m.supplier || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">HSN / GST</span>
+                    <span className="font-mono text-slate-800">{m.hsn || "—"} · {m.gst}%</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">P. Rate / Cat</span>
+                    <span className="text-slate-800">
+                      {m.new_rate || m.cost ? `₹${Number(m.new_rate ?? m.cost).toFixed(2)}` : "—"} · {m.category || "Branded"}
+                    </span>
+                  </div>
+                  <div className="col-span-2">
+                    <span className="text-[10px] text-slate-400 uppercase block">Location</span>
+                    <span className="font-mono text-slate-800">{loc}</span>
+                  </div>
+                  {m.generic && (
+                    <div className="col-span-2">
+                      <span className="text-[10px] text-slate-400 uppercase block">Composition</span>
+                      <span className="text-slate-700 break-words">{m.generic}</span>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          );
+        })}
+        {filtered.length === 0 && (
+          <Card className="p-8 text-center text-xs text-muted-foreground">
+            No medicines match the selected filters or search query.
+          </Card>
+        )}
+      </div>
+
+      {/* ── Medicine Master Table (Desktop md+) ── */}
+      <Card className="hidden md:block border shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
           <Table className="min-w-[1250px]">
             <TableHeader className="bg-muted/40">

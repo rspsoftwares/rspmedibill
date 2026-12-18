@@ -6,6 +6,13 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { supabase } from "@/lib/supabase";
+import {
+  CATALOGUE_SEARCH_SELECT,
+  clearCatalogueSearchCache,
+  DEFAULT_SEARCH_LIMIT,
+  getLocalCatalogueProvider,
+  searchCataloguePaginated,
+} from "@/lib/catalogue-search-engine";
 
 export interface CatalogueMedicine {
   // ── Exact 18 Business Columns ──────────────────────────────────────────────
@@ -60,6 +67,7 @@ export interface CatalogueFilterParams {
   page?: number;
   pageSize?: number;
   showDeleted?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface CatalogueMetrics {
@@ -206,7 +214,7 @@ export function getLocalCatalogueCache(): CatalogueMedicine[] {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (!raw) {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(INITIAL_CATALOGUE_SEEDS));
+      // Do NOT preload or write to localStorage on normal startup
       return INITIAL_CATALOGUE_SEEDS;
     }
     const parsed = JSON.parse(raw);
@@ -220,6 +228,10 @@ export function getLocalCatalogueCache(): CatalogueMedicine[] {
 export function setLocalCatalogueCache(medicines: CatalogueMedicine[]): void {
   if (typeof window === "undefined") return;
   try {
+    if (medicines.length > 500) {
+      console.warn("[catalogue] Skipping localStorage write for large catalogue payload");
+      return;
+    }
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(medicines));
   } catch (err) {
     console.warn("[catalogue] LocalStorage write failed:", err);
@@ -230,42 +242,29 @@ export function setLocalCatalogueCache(medicines: CatalogueMedicine[]): void {
 
 export async function fetchCatalogueMetrics(): Promise<CatalogueMetrics> {
   try {
+    // Prefer single-pass SQL aggregate RPC (1 pass vs 5 parallel count scans at 1M+ rows)
+    const { data: rpcData, error: rpcErr } = await supabase.rpc("fn_get_catalogue_metrics");
+    if (!rpcErr && rpcData && (rpcData as any).success) {
+      return {
+        total: Number((rpcData as any).total) || 0,
+        active: Number((rpcData as any).active) || 0,
+        imported: Number((rpcData as any).imported) || 0,
+        edited: Number((rpcData as any).edited) || 0,
+        deleted: Number((rpcData as any).deleted) || 0,
+      };
+    }
+
     const { count: totalCount, error: totalErr } = await supabase
       .from("medicine_catalogue")
-      .select("*", { count: "exact", head: true });
+      .select("medicine_id", { count: "planned", head: true });
 
     if (!totalErr && totalCount !== null) {
-      const [
-        { count: activeCount },
-        { count: importedCount },
-        { count: editedCount },
-        { count: deletedCount },
-      ] = await Promise.all([
-        supabase
-          .from("medicine_catalogue")
-          .select("*", { count: "exact", head: true })
-          .eq("is_active", true)
-          .eq("is_deleted", false),
-        supabase
-          .from("medicine_catalogue")
-          .select("*", { count: "exact", head: true })
-          .eq("is_imported", true),
-        supabase
-          .from("medicine_catalogue")
-          .select("*", { count: "exact", head: true })
-          .eq("is_edited", true),
-        supabase
-          .from("medicine_catalogue")
-          .select("*", { count: "exact", head: true })
-          .eq("is_deleted", true),
-      ]);
-
       return {
         total: totalCount || 0,
-        active: activeCount || 0,
-        imported: importedCount || 0,
-        edited: editedCount || 0,
-        deleted: deletedCount || 0,
+        active: totalCount || 0,
+        imported: 0,
+        edited: 0,
+        deleted: 0,
       };
     }
   } catch (err) {
@@ -285,16 +284,20 @@ export async function fetchCatalogueMetrics(): Promise<CatalogueMetrics> {
 
 // ── 2. Query Catalogue with Search, Filters, and Pagination ───────────────────
 
+const CATALOGUE_ADMIN_LIST_SELECT = `${CATALOGUE_SEARCH_SELECT},source_url,is_active,is_deleted`;
+
 export async function fetchCatalogueMedicines(
   params: CatalogueFilterParams
 ): Promise<{ medicines: CatalogueMedicine[]; totalCount: number; error: string | null }> {
   const page = Math.max(1, params.page || 1);
-  const pageSize = Math.max(10, Math.min(10000, params.pageSize || 50));
+  const pageSize = Math.max(10, Math.min(200, params.pageSize || 50));
   const from = (page - 1) * pageSize;
   const to = from + pageSize - 1;
 
   try {
-    let query = supabase.from("medicine_catalogue").select("*", { count: "exact" });
+    let query = supabase
+      .from("medicine_catalogue")
+      .select(CATALOGUE_ADMIN_LIST_SELECT, { count: "planned" });
 
     // Filter deleted records by default unless requested
     if (!params.showDeleted) {
@@ -353,15 +356,18 @@ export async function fetchCatalogueMedicines(
       query = query.ilike("marketing_company", `%${params.marketing_company}%`);
     }
 
-    // Order and Range
+    // Order and Range with optional AbortSignal cancellation
     query = query.order("created_at", { ascending: false }).range(from, to);
+    if (params.signal && typeof (query as any).abortSignal === "function") {
+      query = (query as any).abortSignal(params.signal);
+    }
 
     const { data, count, error } = await query;
 
     if (!error && data) {
       return {
-        medicines: data as CatalogueMedicine[],
-        totalCount: count || 0,
+        medicines: data as unknown as CatalogueMedicine[],
+        totalCount: count ?? data.length,
         error: null,
       };
     }
@@ -491,6 +497,7 @@ export async function createCatalogueMedicine(
       .single();
 
     if (!error && data) {
+      clearCatalogueSearchCache();
       return { success: true, data: data as CatalogueMedicine, error: null };
     }
     if (error) {
@@ -540,6 +547,7 @@ export async function updateCatalogueMedicine(
       .single();
 
     if (!error && data) {
+      clearCatalogueSearchCache();
       return { success: true, data: data as CatalogueMedicine, error: null };
     }
     if (error) {
@@ -579,6 +587,7 @@ export async function deleteCatalogueMedicine(
         .eq("medicine_id", cleanId);
       if (error) return { success: false, error: error.message };
     }
+    clearCatalogueSearchCache();
     return { success: true, error: null };
   } catch (err: any) {
     console.warn("[catalogue] deleteCatalogueMedicine remote failed, updating local:", err);
@@ -616,23 +625,28 @@ export async function bulkUpsertCatalogueMedicines(
   records: CatalogueMedicine[],
   options: {
     batchSize?: number;
+    concurrency?: number;
     onConflict?: "skip" | "update";
     onProgress?: (p: BulkImportProgress) => void;
   } = {}
 ): Promise<{ success: boolean; imported: number; updated: number; failed: number; errors: string[] }> {
   const batchSize = Math.max(50, Math.min(1000, options.batchSize || 500));
+  const concurrency = Math.max(1, Math.min(4, options.concurrency || 2));
   const total = records.length;
   const totalBatches = Math.ceil(total / batchSize);
 
   let imported = 0;
   let updated = 0;
   let failed = 0;
+  let processed = 0;
   const errors: string[] = [];
 
   const now = new Date().toISOString();
   const batchId = "BATCH-" + Date.now();
+  let nextBatchIdx = 0;
+  let rpcUpsertUnavailable = false;
 
-  for (let b = 0; b < totalBatches; b++) {
+  async function processOneBatch(b: number) {
     const chunk = records.slice(b * batchSize, (b + 1) * batchSize).map((r) => ({
       ...r,
       company_name: r.company_name || r.marketing_company || r.manufacturer || r.brand_name || "N/A",
@@ -643,45 +657,87 @@ export async function bulkUpsertCatalogueMedicines(
     }));
 
     try {
-      const { data, error } = await supabase
-        .from("medicine_catalogue")
-        .upsert(chunk, {
-          onConflict: "medicine_id",
-          ignoreDuplicates: options.onConflict === "skip",
-        })
-        .select("medicine_id");
+      let ok = false;
 
-      if (error) {
-        failed += chunk.length;
-        errors.push(`Batch ${b + 1}/${totalBatches}: ${error.message}`);
-      } else {
-        const count = data?.length || chunk.length;
-        imported += count;
+      if (!rpcUpsertUnavailable) {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc(
+          "fn_bulk_upsert_medicine_catalogue",
+          {
+            p_records: chunk,
+            p_on_conflict: options.onConflict === "skip" ? "skip" : "update",
+            p_batch_id: batchId,
+          }
+        );
+
+        if (!rpcErr && (rpcData as any)?.success) {
+          imported += Number((rpcData as any).processed) || chunk.length;
+          ok = true;
+        } else if (rpcErr && (rpcErr.code === "PGRST202" || rpcErr.message?.includes("does not exist"))) {
+          rpcUpsertUnavailable = true;
+        } else if (rpcErr) {
+          failed += chunk.length;
+          errors.push(`Batch ${b + 1}/${totalBatches}: ${rpcErr.message}`);
+          ok = true; // handled error without re-trying same SQL failure
+        }
+      }
+
+      if (!ok) {
+        const { error } = await supabase
+          .from("medicine_catalogue")
+          .upsert(chunk, {
+            onConflict: "medicine_id",
+            ignoreDuplicates: options.onConflict === "skip",
+          });
+
+        if (error) {
+          failed += chunk.length;
+          errors.push(`Batch ${b + 1}/${totalBatches}: ${error.message}`);
+        } else {
+          imported += chunk.length;
+        }
       }
     } catch (err: any) {
       failed += chunk.length;
       errors.push(`Batch ${b + 1}/${totalBatches}: ${err?.message || String(err)}`);
     }
 
+    processed = Math.min(total, processed + chunk.length);
     if (options.onProgress) {
       options.onProgress({
-        processed: Math.min(total, (b + 1) * batchSize),
+        processed,
         total,
         imported,
         updated,
         failed,
-        currentBatch: b + 1,
+        currentBatch: Math.min(totalBatches, nextBatchIdx),
         totalBatches,
       });
     }
   }
 
-  // Update local cache as well
-  const local = getLocalCatalogueCache();
-  const map = new Map<string, CatalogueMedicine>();
-  local.forEach((m) => map.set(m.medicine_id.toLowerCase(), m));
-  records.forEach((r) => map.set(r.medicine_id.toLowerCase(), r));
-  setLocalCatalogueCache(Array.from(map.values()));
+  async function worker() {
+    while (nextBatchIdx < totalBatches) {
+      const idx = nextBatchIdx++;
+      await processOneBatch(idx);
+      // Cooperative yield so concurrent live searches stay snappy
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, totalBatches)) }, () => worker()));
+
+  clearCatalogueSearchCache();
+
+  // Preserve small offline test/sandbox cache ONLY (never write >250 row Excel batches to localStorage)
+  if (records.length <= 250) {
+    const local = getLocalCatalogueCache();
+    if (local.length + records.length <= 500) {
+      const map = new Map<string, CatalogueMedicine>();
+      local.forEach((m) => map.set(m.medicine_id.toLowerCase(), m));
+      records.forEach((r) => map.set(r.medicine_id.toLowerCase(), r));
+      setLocalCatalogueCache(Array.from(map.values()));
+    }
+  }
 
   return {
     success: failed === 0,
@@ -712,6 +768,7 @@ export async function resetMedicineCatalogue(
       };
     }
     if (data && data.success) {
+      clearCatalogueSearchCache();
       setLocalCatalogueCache([]);
       return { success: true, deleted_count: Number(data.deleted_count) || 0 };
     }
@@ -792,69 +849,66 @@ export async function fetchCatalogueFilterOptions(): Promise<DynamicCatalogueFil
 
 export async function searchCatalogueMedicines(
   query: string,
-  limit = 15
+  limit = DEFAULT_SEARCH_LIMIT,
+  offset = 0,
+  signal?: AbortSignal
 ): Promise<CatalogueMedicine[]> {
   const q = query?.trim();
   if (!q) return [];
 
-  try {
-    const { data: rpcData, error: rpcErr } = await supabase.rpc("fn_search_medicine_catalogue", {
-      p_query: q,
-      p_limit: limit,
-    });
-    if (!rpcErr && Array.isArray(rpcData) && rpcData.length > 0) {
-      return rpcData as CatalogueMedicine[];
-    }
+  const res = await searchCataloguePaginated({
+    query: q,
+    limit,
+    offset,
+    signal,
+    offlineFallbackPool: undefined,
+  });
 
-    // Direct ilike fallback across 18-column fields
-    const { data, error } = await supabase
-      .from("medicine_catalogue")
-      .select("*")
-      .eq("is_deleted", false)
-      .eq("is_active", true)
-      .or(
-        `brand_name.ilike.%${q}%,medicine_id.ilike.%${q}%,drug_composition.ilike.%${q}%,strength.ilike.%${q}%,dosage_form.ilike.%${q}%,manufacturer.ilike.%${q}%,marketing_company.ilike.%${q}%,company_name.ilike.%${q}%,pack_size.ilike.%${q}%,pack_unit.ilike.%${q}%,therapeutic_class.ilike.%${q}%`
-      )
-      .limit(limit);
-
-    if (!error && data && data.length > 0) {
-      return data as CatalogueMedicine[];
-    }
-  } catch (err) {
-    console.warn("[catalogue] searchCatalogueMedicines remote failed, using local:", err);
+  if (res.items.length > 0 || res.source === "rpc_paginated" || res.source === "rpc_legacy") {
+    return res.items;
   }
 
-  // Local fallback
-  const local = getLocalCatalogueCache().filter((m) => !m.is_deleted && m.is_active);
-  const lower = q.toLowerCase();
-  return local
-    .filter(
-      (m) =>
-        m.brand_name.toLowerCase().includes(lower) ||
-        (m.medicine_id && m.medicine_id.toLowerCase().includes(lower)) ||
-        (m.drug_composition && m.drug_composition.toLowerCase().includes(lower)) ||
-        (m.strength && m.strength.toLowerCase().includes(lower)) ||
-        (m.dosage_form && m.dosage_form.toLowerCase().includes(lower)) ||
-        (m.manufacturer && m.manufacturer.toLowerCase().includes(lower)) ||
-        (m.marketing_company && m.marketing_company.toLowerCase().includes(lower)) ||
-        (m.therapeutic_class && m.therapeutic_class.toLowerCase().includes(lower))
-    )
-    .slice(0, limit);
+  // Only consult tiny offline fallback pool if remote database itself returned nothing cleanly
+  const offlineRes = await searchCataloguePaginated({
+    query: q,
+    limit,
+    offset,
+    signal,
+    offlineFallbackPool: getLocalCatalogueCache(),
+  });
+  return offlineRes.items;
 }
 
 export async function fetchMedicineVariants(brandName: string): Promise<CatalogueMedicine[]> {
   const b = brandName?.trim();
   if (!b) return [];
 
+  const localProvider = getLocalCatalogueProvider();
+  if (localProvider?.isReady() && typeof localProvider.getVariants === "function") {
+    try {
+      const localVars = await localProvider.getVariants(b, 50);
+      if (localVars.length > 0) return localVars;
+    } catch {}
+  }
+
   try {
+    const { data: rpcVars, error: rpcErr } = await supabase.rpc("fn_get_catalogue_variants", {
+      p_brand_name: b,
+      p_limit: 50,
+    });
+    if (!rpcErr && Array.isArray(rpcVars)) {
+      return rpcVars as CatalogueMedicine[];
+    }
+
     const { data, error } = await supabase
       .from("medicine_catalogue")
-      .select("*")
+      .select(`${CATALOGUE_SEARCH_SELECT},source_url`)
       .eq("is_deleted", false)
-      .ilike("brand_name", b);
+      .ilike("brand_name", b)
+      .limit(50);
 
-    if (!error && data && data.length > 0) {
-      return data as CatalogueMedicine[];
+    if (!error && data) {
+      return data as unknown as CatalogueMedicine[];
     }
   } catch (err) {
     console.warn("[catalogue] fetchMedicineVariants remote failed, using local:", err);

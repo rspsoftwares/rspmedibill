@@ -120,7 +120,7 @@ export function ChatHelpFab() {
       <button
         onClick={() => setOpen(true)}
         className={cn(
-          "fixed bottom-6 right-1 z-40 h-14 w-14 rounded-full bg-primary text-primary-foreground",
+          "fixed bottom-20 right-3 lg:bottom-6 lg:right-3 z-30 h-12 w-12 lg:h-14 lg:w-14 rounded-full bg-primary text-primary-foreground",
           "shadow-lg shadow-primary/30 grid place-items-center hover:scale-105 transition-transform",
         )}
         aria-label="Chat help"

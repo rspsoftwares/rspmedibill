@@ -1,4 +1,13 @@
 import {
+  DEFAULT_INVOICE_CONFIG,
+  mergeInvoiceConfig,
+  type InvoiceTemplateConfig,
+} from "@/lib/invoice-templates";
+import {
+  fetchTenantInvoiceSettings,
+  saveTenantInvoiceSettings,
+} from "@/lib/invoice-share-supabase";
+import {
   type StorageSettings,
   type StorageRule,
   type StorageMovement,
@@ -44,6 +53,7 @@ import {
   resolveExistingMedicineStorageLocation,
 } from "@/lib/medicines-supabase";
 import { parsePackInfo } from "@/lib/medicine-units";
+import { calculatePurchaseInvoiceTotals } from "@/lib/purchase-calc";
 import {
   sb_fetchCustomers,
   sb_insertCustomer,
@@ -312,7 +322,15 @@ export type StockAdjustment = {
 };
 
 export type PrinterSettings = {
-  paperSize: "50mm" | "58mm" | "80mm" | "A4";
+  paperSize:
+    | "50mm"
+    | "58mm"
+    | "80mm"
+    | "A4"
+    | "A4_PORTRAIT"
+    | "A4_LANDSCAPE"
+    | "A5_PORTRAIT"
+    | "A5_LANDSCAPE";
   storeName: string;
   storeAddress: string;
   storePhone: string;
@@ -323,6 +341,7 @@ export type PrinterSettings = {
   copies: number;
   autoPrint: boolean;
   labelSettings?: BarcodeLabelSettings;
+  invoiceConfig?: InvoiceTemplateConfig;
 };
 
 export type AuditEntry = {
@@ -433,6 +452,7 @@ const DEFAULT_PRINTER: PrinterSettings = {
   copies: 1,
   autoPrint: false,
   labelSettings: DEFAULT_BARCODE_LABEL_SETTINGS,
+  invoiceConfig: DEFAULT_INVOICE_CONFIG,
 };
 
 const SEED_CUSTOMERS: Customer[] = [];
@@ -568,6 +588,7 @@ function load(): State {
           ...DEFAULT_BARCODE_LABEL_SETTINGS,
           ...(parsed.printer?.labelSettings ?? {}),
         },
+        invoiceConfig: mergeInvoiceConfig(parsed.printer?.invoiceConfig, parsed.printer),
       },
     };
   } catch {
@@ -942,12 +963,32 @@ export async function syncStockAdjustmentsFromSupabase(tenantId?: string): Promi
   return state.stockAdjustments;
 }
 
+export async function syncInvoiceSettingsFromSupabase() {
+  const tenantId = getActiveTenant().id;
+  if (!tenantId) return;
+  try {
+    const remote = await fetchTenantInvoiceSettings(tenantId);
+    if (!remote) return;
+    setState((s) => {
+      const merged = mergeInvoiceConfig(remote, s.printer);
+      s.printer = {
+        ...s.printer,
+        paperSize: merged.paperSize,
+        invoiceConfig: merged,
+      };
+    });
+  } catch {
+    // Graceful offline / pre-migration fallback
+  }
+}
+
 export function hydrate() {
   if (hydrated || typeof window === "undefined") return;
   state = load();
   hydrated = true;
   emit();
   syncMedicinesFromSupabase().catch(() => { });
+  syncInvoiceSettingsFromSupabase().catch(() => { });
   syncStorageSettingsFromSupabase().catch(() => { });
   syncStorageRulesFromSupabase().catch(() => { });
   syncTenantMedicineTypesFromSupabase().catch(() => { });
@@ -964,6 +1005,7 @@ export function hydrate() {
   syncSalesReturnsFromSupabase().catch(() => { });
   syncPurchaseReturnsFromSupabase().catch(() => { });
   syncStockAdjustmentsFromSupabase().catch(() => { });
+  syncInvoiceSettingsFromSupabase().catch(() => { });
 }
 
 /** Re-read data after switching business (tenant). */
@@ -986,6 +1028,7 @@ export function reloadStore() {
   syncSalesReturnsFromSupabase().catch(() => { });
   syncPurchaseReturnsFromSupabase().catch(() => { });
   syncStockAdjustmentsFromSupabase().catch(() => { });
+  syncInvoiceSettingsFromSupabase().catch(() => { });
 }
 function subscribe(cb: () => void) { listeners.add(cb); return () => listeners.delete(cb); }
 
@@ -2069,6 +2112,100 @@ export const actions = {
 
     const { error } = await sb_insertPurchase(tid, created);
     return { purchase: created, error };
+  },
+
+  /**
+   * Removes an item added from Medicine Master out of the active Purchase header,
+   * recalculates invoice total via `calculatePurchaseInvoiceTotals`, and reverses the
+   * corresponding shop inventory batch without duplicating stock logic.
+   */
+  async removePurchaseItemFromMedicineMaster(
+    params: { purchaseId: string; itemIndex: number },
+    actor?: { id: string; name: string }
+  ): Promise<{ purchase: Purchase | null; removedItem: PurchaseItem | null; error: string | null }> {
+    const tid = getCurrentTenantId();
+    const existing = state.purchases.find((p) => p.id === params.purchaseId);
+    if (!existing) {
+      return { purchase: null, removedItem: null, error: "Active purchase invoice not found." };
+    }
+    if (params.itemIndex < 0 || params.itemIndex >= existing.items.length) {
+      return { purchase: existing, removedItem: null, error: "Purchase item index out of range." };
+    }
+
+    const removedItem = existing.items[params.itemIndex] as PurchaseItem & {
+      medicineId?: string;
+      packSize?: number;
+      extraQty?: number;
+    };
+    const nextItems = existing.items.filter((_, idx) => idx !== params.itemIndex);
+
+    // Reverse associated stock batch in shop inventory (`state.medicines`)
+    const linkedMed =
+      (removedItem.medicineId
+        ? state.medicines.find((m) => m.id === removedItem.medicineId)
+        : undefined) ||
+      state.medicines.find(
+        (m) =>
+          normalizeMedName(m.name) === normalizeMedName(removedItem.name) &&
+          (m.batch || "").trim().toLowerCase() === (removedItem.batch || "").trim().toLowerCase() &&
+          (!existing.invoiceNo || (m.invoiceNo || "").trim().toLowerCase() === existing.invoiceNo.trim().toLowerCase())
+      );
+
+    if (linkedMed) {
+      const removedUnits = Math.max(0, Number(removedItem.qty) || 0);
+      const remainingStock = (Number(linkedMed.stock) || 0) - removedUnits;
+      if (remainingStock <= 0) {
+        setState((s) => {
+          s.medicines = s.medicines.filter((x) => x.id !== linkedMed.id);
+        });
+        await sb_deleteMedicine(tid, linkedMed.id).catch(() => {});
+      } else {
+        setState((s) => {
+          const i = s.medicines.findIndex((x) => x.id === linkedMed.id);
+          if (i >= 0) s.medicines[i] = { ...s.medicines[i], stock: remainingStock };
+        });
+        await sb_updateMedicine(tid, linkedMed.id, { stock: remainingStock }).catch(() => {});
+      }
+    }
+
+    if (nextItems.length === 0) {
+      setState((s) => {
+        s.purchases = s.purchases.filter((x) => x.id !== existing.id);
+      });
+      audit({
+        actor: actorLabel(actor),
+        action: "purchase.delete",
+        module: "Purchases",
+        target: existing.invoiceNo,
+        detail: `Removed last item ${removedItem.name} (${removedItem.batch})`,
+      });
+      const { error } = await sb_deletePurchase(tid, existing.id);
+      return { purchase: null, removedItem, error };
+    }
+
+    const totals = calculatePurchaseInvoiceTotals(nextItems);
+    const nextTotal = Math.round(totals.grandTotal);
+    const updated: Purchase = {
+      ...existing,
+      items: nextItems,
+      total: nextTotal,
+    };
+    setState((s) => {
+      const idx = s.purchases.findIndex((x) => x.id === existing.id);
+      if (idx >= 0) s.purchases[idx] = updated;
+    });
+    audit({
+      actor: actorLabel(actor),
+      action: "purchase.update",
+      module: "Purchases",
+      target: existing.invoiceNo,
+      detail: `Removed ${removedItem.name} (${removedItem.batch})`,
+    });
+    const { error } = await sb_updatePurchase(tid, existing.id, {
+      items: nextItems,
+      total: nextTotal,
+    });
+    return { purchase: updated, removedItem, error };
   },
 
   syncSales(tenantId?: string) {
@@ -3191,7 +3328,30 @@ export const actions = {
   },
 
   updatePrinter(patch: Partial<PrinterSettings>) {
-    setState((s) => { s.printer = { ...s.printer, ...patch }; });
+    let nextConfig: InvoiceTemplateConfig | null = null;
+    setState((s) => {
+      const mergedPrinter = { ...s.printer, ...patch };
+      const mergedConfig = mergeInvoiceConfig(
+        patch.invoiceConfig ?? mergedPrinter.invoiceConfig,
+        mergedPrinter
+      );
+      if (patch.paperSize && !patch.invoiceConfig) {
+        mergedConfig.paperSize = mergeInvoiceConfig({ paperSize: patch.paperSize as any }, mergedPrinter).paperSize;
+      }
+      if (patch.showLogo !== undefined && !patch.invoiceConfig) {
+        mergedConfig.visibleFields.showLogo = patch.showLogo;
+      }
+      if (patch.storeName !== undefined && !patch.invoiceConfig?.upiDisplayName) {
+        mergedConfig.upiDisplayName = mergedConfig.upiDisplayName || patch.storeName;
+      }
+      mergedPrinter.invoiceConfig = mergedConfig;
+      nextConfig = mergedConfig;
+      s.printer = mergedPrinter;
+    });
+    const tenantId = getActiveTenant().id;
+    if (nextConfig && tenantId) {
+      saveTenantInvoiceSettings(tenantId, nextConfig).catch(() => { });
+    }
     audit({ actor: "system", action: "printer.update", module: "Settings", target: patch.storeName || "Printer Settings", detail: `Paper: ${patch.paperSize || "default"}` });
   },
 

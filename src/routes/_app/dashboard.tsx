@@ -20,6 +20,7 @@ import { getUser } from "@/lib/auth";
 import { daysToExpiry } from "@/lib/expiry";
 import { parsePaymentAmounts } from "@/lib/payment-utils";
 import { parsePackInfo, formatStockBreakdown, calculateUnitPurchaseRate } from "@/lib/medicine-units";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 
 export const Route = createFileRoute("/_app/dashboard")({
   head: () => ({
@@ -453,13 +454,13 @@ function Dashboard() {
     ];
 
   return (
-    <div className="p-4 lg:p-6 space-y-6">
-      <div className="flex items-end justify-between gap-4 flex-wrap">
-        <div>
-          <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-2xl font-semibold tracking-tight">Dashboard</h1>
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4 sm:space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 sm:gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center justify-between sm:justify-start gap-2.5 sm:gap-3 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight">Dashboard</h1>
             <Select value={period} onValueChange={(v) => setPeriod(v as DashboardPeriod)}>
-              <SelectTrigger className="w-36 h-8 text-xs">
+              <SelectTrigger className="w-36 h-8.5 text-xs bg-white">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -472,24 +473,23 @@ function Dashboard() {
             </Select>
 
             {period === "custom" && (
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                 <Input
                   type="date"
-                  className="h-8 text-xs w-36"
+                  className="h-8.5 text-xs w-full sm:w-36 bg-white"
                   value={customFrom}
                   onChange={(e) => setCustomFrom(e.target.value)}
                 />
-                <span className="text-xs text-muted-foreground">to</span>
                 <Input
                   type="date"
-                  className="h-8 text-xs w-36"
+                  className="h-8.5 text-xs w-full sm:w-36 bg-white"
                   value={customTo}
                   onChange={(e) => setCustomTo(e.target.value)}
                 />
               </div>
             )}
           </div>
-          <p className="text-sm text-muted-foreground mt-1">
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1 truncate">
             {printer.storeName || tenant.name} · {tenant.type} ·{" "}
             {period === "today"
               ? (hydrated ? new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "Today")
@@ -502,23 +502,24 @@ function Dashboard() {
                     : `${customFrom} to ${customTo}`}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2 items-center">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 items-center">
           <Button
             variant="outline"
+            size="sm"
             onClick={() => loadDashboard(true)}
             disabled={refreshing}
-            className="gap-1.5"
+            className="gap-1.5 h-9 text-xs bg-white"
             title="Refresh dashboard metrics from database"
           >
-            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin text-primary" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin text-primary" : ""}`} />
             Refresh
           </Button>
-          <Button asChild><Link to="/"><Plus className="h-4 w-4 mr-1.5" /> New Bill</Link></Button>
-          <Button asChild variant="outline"><Link to="/purchase"><Truck className="h-4 w-4 mr-1.5" /> Purchase</Link></Button>
-          <Button asChild variant="outline"><Link to="/medicines"><Pill className="h-4 w-4 mr-1.5" /> Add {copy.item}</Link></Button>
-          <Button asChild variant="outline"><Link to="/customers"><UserPlus className="h-4 w-4 mr-1.5" /> Customer</Link></Button>
-          <Button asChild variant="outline"><Link to="/reports"><Printer className="h-4 w-4 mr-1.5" /> Reports</Link></Button>
-          <Button asChild variant="outline"><Link to="/backup"><DatabaseBackup className="h-4 w-4 mr-1.5" /> Backup</Link></Button>
+          <Button asChild size="sm" className="h-9 text-xs"><Link to="/"><Plus className="h-3.5 w-3.5 mr-1.5" /> New Bill</Link></Button>
+          <Button asChild size="sm" variant="outline" className="h-9 text-xs bg-white"><Link to="/purchase"><Truck className="h-3.5 w-3.5 mr-1.5" /> Purchase</Link></Button>
+          <Button asChild size="sm" variant="outline" className="h-9 text-xs bg-white"><Link to="/medicines"><Pill className="h-3.5 w-3.5 mr-1.5" /> Add {copy.item}</Link></Button>
+          <Button asChild size="sm" variant="outline" className="h-9 text-xs bg-white"><Link to="/customers"><UserPlus className="h-3.5 w-3.5 mr-1.5" /> Customer</Link></Button>
+          <Button asChild size="sm" variant="outline" className="h-9 text-xs bg-white"><Link to="/reports"><Printer className="h-3.5 w-3.5 mr-1.5" /> Reports</Link></Button>
+          <Button asChild size="sm" variant="outline" className="h-9 text-xs bg-white col-span-2 sm:col-span-1"><Link to="/backup"><DatabaseBackup className="h-3.5 w-3.5 mr-1.5" /> Backup</Link></Button>
         </div>
       </div>
 
@@ -535,21 +536,21 @@ function Dashboard() {
       )}
 
       {/* Stats Cards Grid */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
         {stats.map((s) => (
-          <Card key={s.label} className="p-4">
-            <div className={`h-9 w-9 grid place-items-center rounded-lg ${TONE[s.tone]}`}>
-              <s.icon className="h-5 w-5" />
+          <Card key={s.label} className="p-3 sm:p-4">
+            <div className={`h-8 w-8 sm:h-9 sm:w-9 grid place-items-center rounded-lg ${TONE[s.tone]}`}>
+              <s.icon className="h-4 w-4 sm:h-5 sm:w-5" />
             </div>
-            <div className="mt-3 text-2xl font-semibold tracking-tight tabular-nums">{s.value}</div>
-            <div className="text-xs text-muted-foreground">{s.label}</div>
+            <div className="mt-2 sm:mt-3 text-lg sm:text-2xl font-semibold tracking-tight tabular-nums truncate">{s.value}</div>
+            <div className="text-[11px] sm:text-xs text-muted-foreground leading-tight">{s.label}</div>
             {s.sub && <div className="text-[10px] text-amber-600 font-medium mt-0.5">{s.sub}</div>}
           </Card>
         ))}
       </div>
 
       {/* Payment Breakdown Card: Exactly CASH, ONLINE, CREDIT / LOAN, TOTAL */}
-      <Card className="p-4">
+      <Card className="p-3.5 sm:p-4">
         <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
           <div className="text-sm font-semibold flex items-center gap-2">
             <Wallet className="h-4 w-4 text-primary" /> {period === "today" ? "Today's Payment Breakdown" : `${periodLabel} Payment Breakdown`}
@@ -558,7 +559,7 @@ function Dashboard() {
             Total Breakdown: <span className="text-foreground font-semibold">{money(data.paymentBreakdown.total)}</span>
           </div>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           <div className="rounded-lg border bg-emerald-50/60 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 p-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">CASH</span>
@@ -607,12 +608,61 @@ function Dashboard() {
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="p-5 lg:col-span-2">
+        <Card className="p-3.5 sm:p-5 lg:col-span-2">
           <div className="flex items-center justify-between mb-3">
             <div className="font-semibold">Recent Transactions</div>
             <Button asChild size="sm" variant="ghost"><Link to="/sales">View all sales</Link></Button>
           </div>
-          <div className="overflow-x-auto">
+          {/* Mobile Expandable Card View */}
+          <div className="md:hidden space-y-2.5">
+            {data.recent.map((tx) => {
+              const modeLabel =
+                tx.type === "sale" && tx.saleRef
+                  ? (() => {
+                    const rawPay = (tx.saleRef.payment || "").toLowerCase();
+                    return rawPay === "loan" ? "Credit / Loan" : rawPay.includes("upi") || rawPay.includes("online") ? "ONLINE" : (tx.saleRef.payment || "CASH").toUpperCase();
+                  })()
+                  : tx.type === "purchase"
+                    ? "Purchase"
+                    : tx.paymentMode;
+              return (
+                <ExpandableMobileCard
+                  key={tx.id}
+                  title={tx.party}
+                  subtitle={`${tx.ref} · ${tx.type}`}
+                  badge={
+                    <Badge variant="outline" className="text-[10px] px-1.5 py-0">
+                      {modeLabel}
+                    </Badge>
+                  }
+                  primaryMetric={
+                    <span className={tx.isOutflow ? "text-red-600" : "text-emerald-600"}>
+                      {tx.isOutflow ? "-" : "+"}{money(tx.amount)}
+                    </span>
+                  }
+                  secondaryMetric={formatTxDate(tx.rawDate)}
+                  details={
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Ref / ID</span>
+                        <span className="font-mono font-semibold text-slate-800">{tx.ref}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Category</span>
+                        <span className="capitalize font-medium text-slate-800">{tx.type}</span>
+                      </div>
+                    </div>
+                  }
+                />
+              );
+            })}
+            {data.recent.length === 0 && (
+              <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+                No transactions recorded yet for this period.
+              </div>
+            )}
+          </div>
+          <div className="hidden md:block overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -688,7 +738,7 @@ function Dashboard() {
         </Card>
 
         {/* Low Stock Alerts (Stock <= 15 with pack/unit breakdown) */}
-        <Card className="p-5">
+        <Card className="p-3.5 sm:p-5">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="h-4 w-4 text-[color:var(--warning)]" />

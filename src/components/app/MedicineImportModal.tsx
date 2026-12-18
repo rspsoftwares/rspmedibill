@@ -1580,17 +1580,17 @@ export function MedicineImportModal({
                                     </datalist>
                                   </td>
 
-                                {/* 6b. Unit */}
-                                <td className="py-2 px-2.5">
-                                  <Input
-                                    value={row.unit || ""}
-                                    onChange={(e) =>
-                                      updateRow(row.id!, { unit: e.target.value })
-                                    }
-                                    className="h-9 text-xs rounded-lg border-gray-200 dark:border-gray-800 bg-white dark:bg-background"
-                                    placeholder="500mg / 15g / 100ml / 1L"
-                                  />
-                                </td>
+                                  {/* 6b. Unit */}
+                                  <td className="py-2 px-2.5">
+                                    <Input
+                                      value={row.unit || ""}
+                                      onChange={(e) =>
+                                        updateRow(row.id!, { unit: e.target.value })
+                                      }
+                                      className="h-9 text-xs rounded-lg border-gray-200 dark:border-gray-800 bg-white dark:bg-background"
+                                      placeholder="500mg / 15g / 100ml / 1L"
+                                    />
+                                  </td>
 
                                   {/* 6c. Category */}
                                   <td className="py-2 px-2.5">

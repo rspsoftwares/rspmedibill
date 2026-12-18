@@ -15,12 +15,14 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { Printer, RotateCcw, Search, ShoppingCart, XCircle, Calendar, Filter, Pencil, Trash2, RefreshCw, AlertCircle, Loader2 } from "lucide-react";
+import { Printer, RotateCcw, Search, ShoppingCart, XCircle, Calendar, Filter, Pencil, Trash2, RefreshCw, AlertCircle, Loader2, Share2 } from "lucide-react";
 import { actions, useStore, type Sale, type SaleItem } from "@/lib/store";
-import { printReceipt } from "@/lib/print";
+import { printInvoiceWithAutoShare, printMultipleInvoices } from "@/lib/print";
+import { InvoiceShareDialog } from "@/components/app/InvoiceShareDialog";
 import { getUser, CAN } from "@/lib/auth";
 import { toast } from "sonner";
 import { parsePaymentAmounts } from "@/lib/payment-utils";
+import { ExpandableMobileCard, ResponsiveFilterBar } from "@/components/app/ResponsiveUI";
 
 export const Route = createFileRoute("/_app/sales")({
   head: () => ({ meta: [{ title: "Sales · RSP Medical Billing" }] }),
@@ -262,6 +264,9 @@ function SalesPage() {
   const canCancel = me ? (CAN[me.role]?.cancelBill ?? true) : false;
   const isShopAdmin = (me?.role as string) === "Shop Admin" || me?.role === "Admin";
 
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [shareSale, setShareSale] = useState<Sale | null>(null);
+
   // Edit Invoice state (Shop Admin only)
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
@@ -445,13 +450,13 @@ function SalesPage() {
   }, [filtered, salesReturns]);
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <ShoppingCart className="h-6 w-6 text-primary" /> Sales / Invoice History
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <ShoppingCart className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Sales / Invoice History
           </h1>
-          <p className="text-sm text-muted-foreground">All bills saved to this account — search invoices, view return status, reprint or process returns.</p>
+          <p className="text-xs sm:text-sm text-muted-foreground">All bills saved to this account — search invoices, view return status, reprint or process returns.</p>
         </div>
         <Button
           variant="outline"
@@ -466,126 +471,309 @@ function SalesPage() {
         </Button>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-5">
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Total Invoices</div>
-          <div className="text-2xl font-semibold">{totals.count}</div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Total Invoices</div>
+          <div className="text-xl sm:text-2xl font-semibold">{totals.count}</div>
         </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Gross Sales</div>
-          <div className="text-2xl font-semibold text-foreground">₹{totals.grand.toLocaleString("en-IN")}</div>
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Gross Sales</div>
+          <div className="text-xl sm:text-2xl font-semibold text-foreground">₹{totals.grand.toLocaleString("en-IN")}</div>
         </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Sales Returns</div>
-          <div className="text-2xl font-semibold text-rose-600">₹{totals.totalReturns.toLocaleString("en-IN")}</div>
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Sales Returns</div>
+          <div className="text-xl sm:text-2xl font-semibold text-rose-600">₹{totals.totalReturns.toLocaleString("en-IN")}</div>
         </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Net Sales Revenue</div>
-          <div className="text-2xl font-semibold text-primary">₹{totals.netSales.toLocaleString("en-IN")}</div>
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Net Sales Revenue</div>
+          <div className="text-xl sm:text-2xl font-semibold text-primary">₹{totals.netSales.toLocaleString("en-IN")}</div>
         </Card>
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Pending Credit / Loan</div>
-          <div className="text-2xl font-semibold text-amber-600">₹{totals.totalDue.toLocaleString("en-IN")}</div>
+        <Card className="p-3 sm:p-4 col-span-2 sm:col-span-1">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Pending Credit / Loan</div>
+          <div className="text-xl sm:text-2xl font-semibold text-amber-600">₹{totals.totalDue.toLocaleString("en-IN")}</div>
         </Card>
       </div>
 
-      <Card className="p-4 space-y-3">
+      <Card className="p-3 sm:p-4 space-y-3">
         {/* Filters and Search Bar */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[260px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              className="pl-9 h-9 text-sm"
-              placeholder="Search Invoice (e.g. 10025), Customer, Phone, Items…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <Select value={period} onValueChange={(v) => setPeriod(v as DatePeriod)}>
-              <SelectTrigger className="w-36 h-9 text-xs">
-                <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                <SelectValue placeholder="Date Range" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Time</SelectItem>
-                <SelectItem value="today">Today</SelectItem>
-                <SelectItem value="yesterday">Yesterday</SelectItem>
-                <SelectItem value="week">This Week</SelectItem>
-                <SelectItem value="month">This Month</SelectItem>
-                <SelectItem value="custom">Custom Date Range</SelectItem>
-              </SelectContent>
-            </Select>
-
-            {period === "custom" && (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="date"
-                  className="h-9 text-xs w-36"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                />
-                <span className="text-xs text-muted-foreground">to</span>
-                <Input
-                  type="date"
-                  className="h-9 text-xs w-36"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                />
-              </div>
-            )}
-
-            <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
-              <SelectTrigger className="w-36 h-9 text-xs">
-                <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                <SelectValue placeholder="Payment" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Payments</SelectItem>
-                <SelectItem value="paid">Paid</SelectItem>
-                <SelectItem value="pending">Credit / Loan</SelectItem>
-                <SelectItem value="partially_paid">Partially Paid</SelectItem>
-                <SelectItem value="cancelled">Cancelled</SelectItem>
-              </SelectContent>
-            </Select>
-
-            <Select value={returnFilter} onValueChange={(v) => setReturnFilter(v as ReturnStatusFilter)}>
-              <SelectTrigger className="w-40 h-9 text-xs">
-                <RotateCcw className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                <SelectValue placeholder="Return Status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Return Statuses</SelectItem>
-                <SelectItem value="completed">Completed (No Return)</SelectItem>
-                <SelectItem value="partially_returned">Partially Returned</SelectItem>
-                <SelectItem value="returned">Fully Returned</SelectItem>
-              </SelectContent>
-            </Select>
-
-            {(query || period !== "all" || statusFilter !== "all" || returnFilter !== "all") && (
+        <ResponsiveFilterBar
+          activeFilterCount={
+            (period !== "all" ? 1 : 0) +
+            (statusFilter !== "all" ? 1 : 0) +
+            (returnFilter !== "all" ? 1 : 0)
+          }
+          search={
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                className="pl-9 h-9 text-sm"
+                placeholder="Search Invoice (e.g. 10025), Customer, Phone…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          }
+          actions={
+            selectedIds.size > 0 ? (
               <Button
-                variant="ghost"
                 size="sm"
-                className="h-9 text-xs"
+                className="h-9 text-xs gap-1.5"
                 onClick={() => {
-                  setQuery("");
-                  setPeriod("all");
-                  setStatusFilter("all");
-                  setReturnFilter("all");
+                  const chosen = filtered.filter((s) => selectedIds.has(s.id));
+                  if (chosen.length > 0) {
+                    printMultipleInvoices(chosen, printer, medicines);
+                  }
                 }}
               >
-                Reset
+                <Printer className="h-3.5 w-3.5" />
+                Print Selected ({selectedIds.size})
               </Button>
-            )}
-          </div>
+            ) : undefined
+          }
+          filters={
+            <>
+              <Select value={period} onValueChange={(v) => setPeriod(v as DatePeriod)}>
+                <SelectTrigger className="w-full sm:w-36 h-9 text-xs bg-white">
+                  <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                  <SelectValue placeholder="Date Range" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Time</SelectItem>
+                  <SelectItem value="today">Today</SelectItem>
+                  <SelectItem value="yesterday">Yesterday</SelectItem>
+                  <SelectItem value="week">This Week</SelectItem>
+                  <SelectItem value="month">This Month</SelectItem>
+                  <SelectItem value="custom">Custom Date Range</SelectItem>
+                </SelectContent>
+              </Select>
+
+              {period === "custom" && (
+                <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
+                  <Input
+                    type="date"
+                    className="h-9 text-xs w-full sm:w-36 bg-white"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                  />
+                  <Input
+                    type="date"
+                    className="h-9 text-xs w-full sm:w-36 bg-white"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
+                <SelectTrigger className="w-full sm:w-36 h-9 text-xs bg-white">
+                  <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                  <SelectValue placeholder="Payment" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Payments</SelectItem>
+                  <SelectItem value="paid">Paid</SelectItem>
+                  <SelectItem value="pending">Credit / Loan</SelectItem>
+                  <SelectItem value="partially_paid">Partially Paid</SelectItem>
+                  <SelectItem value="cancelled">Cancelled</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select value={returnFilter} onValueChange={(v) => setReturnFilter(v as ReturnStatusFilter)}>
+                <SelectTrigger className="w-full sm:w-40 h-9 text-xs bg-white">
+                  <RotateCcw className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                  <SelectValue placeholder="Return Status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Return Statuses</SelectItem>
+                  <SelectItem value="completed">Completed (No Return)</SelectItem>
+                  <SelectItem value="partially_returned">Partially Returned</SelectItem>
+                  <SelectItem value="returned">Fully Returned</SelectItem>
+                </SelectContent>
+              </Select>
+
+              {(query || period !== "all" || statusFilter !== "all" || returnFilter !== "all") && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-9 text-xs"
+                  onClick={() => {
+                    setQuery("");
+                    setPeriod("all");
+                    setStatusFilter("all");
+                    setReturnFilter("all");
+                  }}
+                >
+                  Reset
+                </Button>
+              )}
+            </>
+          }
+        />
+
+        {/* Mobile Card View (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {loading && (
+            <div className="py-10 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" /> Loading sales records...
+            </div>
+          )}
+          {!loading && fetchError && (
+            <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-center space-y-2">
+              <div className="text-xs font-medium text-destructive">{fetchError}</div>
+              <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5" onClick={() => loadData()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            </div>
+          )}
+          {!loading && !fetchError && filtered.map((s) => {
+            const st = getSaleStatus(s);
+            const ret = getSaleReturnInfo(s, salesReturns);
+            const b = parsePaymentAmounts(s.payment, s.grand);
+            const rawPay = (s.payment || "").toLowerCase();
+            const modeLabel =
+              (b.cash > 0 && b.online > 0) || (b.cash > 0 && b.credit > 0) || (b.online > 0 && b.credit > 0)
+                ? "Split"
+                : rawPay === "loan"
+                  ? "Credit / Loan"
+                  : rawPay.includes("upi") || rawPay.includes("online")
+                    ? "Online"
+                    : rawPay.toUpperCase() || "CASH";
+            const formattedDateStr = new Date(s.date).toLocaleString("en-IN", {
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+
+            return (
+              <ExpandableMobileCard
+                key={s.id}
+                title={
+                  <span className="font-mono text-xs sm:text-sm font-bold">{s.id}</span>
+                }
+                subtitle={`${s.customerName || "Walk-in"}${s.phone ? ` · ${s.phone}` : ""}`}
+                badge={
+                  <Badge variant={st.badgeVariant} className={st.badgeClass}>
+                    {st.label}
+                  </Badge>
+                }
+                primaryMetric={`₹${s.grand.toLocaleString("en-IN")}`}
+                secondaryMetric={formattedDateStr}
+                meta={[
+                  { label: "Items", value: (s.items?.length || 0) > 0 ? `${s.items.length} items` : "—" },
+                  { label: "Mode", value: modeLabel },
+                  { label: "Due", value: st.dueAmount > 0 ? `₹${st.dueAmount.toLocaleString("en-IN")}` : "—" },
+                ]}
+                actions={
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px] gap-1"
+                      onClick={() =>
+                        printInvoiceWithAutoShare({
+                          sale: s,
+                          printer,
+                          medicines,
+                          tenantId: activeTenantId,
+                        })
+                      }
+                    >
+                      <Printer className="h-3 w-3" /> Print
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px] gap-1 text-emerald-700 border-emerald-200"
+                      onClick={() => setShareSale(s)}
+                    >
+                      <Share2 className="h-3 w-3" /> Share
+                    </Button>
+                    {isShopAdmin && s.status !== "cancelled" && ret.totalReturned === 0 && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2 text-[11px] gap-1 text-blue-700 border-blue-200"
+                        onClick={() => openEditModal(s)}
+                      >
+                        <Pencil className="h-3 w-3" /> Edit
+                      </Button>
+                    )}
+                  </>
+                }
+                details={
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Return Status</span>
+                        <span className="font-medium text-slate-800">{ret.statusLabel}</span>
+                      </div>
+                      {ret.totalReturned > 0 && (
+                        <div>
+                          <span className="text-[10px] text-slate-400 uppercase block">Net Revenue</span>
+                          <span className="font-semibold text-slate-900">₹{ret.netAmount.toLocaleString("en-IN")}</span>
+                        </div>
+                      )}
+                    </div>
+                    {s.status !== "cancelled" && (
+                      <div className="flex items-center gap-2 pt-1 flex-wrap">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2.5 text-[11px] gap-1 text-primary"
+                          onClick={() => navigate({ to: "/sales-returns", search: { invoice: s.id } })}
+                        >
+                          <RotateCcw className="h-3 w-3" /> Process Return
+                        </Button>
+                        {canCancel && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 px-2.5 text-[11px] gap-1 text-destructive border-rose-200"
+                            onClick={async () => {
+                              if (!confirm(`Cancel bill ${s.id}? Stock will be restored.`)) return;
+                              const res = await actions.cancelSale(s.id, me ? { id: me.id, name: me.name } : undefined);
+                              if (res?.error) toast.error(`Database cancel error: ${res.error}`);
+                              else toast.success(`Bill ${s.id} cancelled`);
+                            }}
+                          >
+                            <XCircle className="h-3 w-3" /> Cancel Bill
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                }
+              />
+            );
+          })}
+          {!loading && !fetchError && filtered.length === 0 && (
+            <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+              No sales found for the selected period.
+            </div>
+          )}
         </div>
 
-        {/* Table View */}
-        <div className="overflow-x-auto">
+        {/* Desktop Table View (md+) */}
+        <div className="hidden md:block overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>
+                <TableHead className="w-9 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all filtered invoices"
+                    className="h-4 w-4 cursor-pointer accent-primary"
+                    checked={filtered.length > 0 && filtered.every((s) => selectedIds.has(s.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedIds(new Set(filtered.map((s) => s.id)));
+                      } else {
+                        setSelectedIds(new Set());
+                      }
+                    }}
+                  />
+                </TableHead>
                 <TableHead>Invoice No</TableHead>
                 <TableHead>Date</TableHead>
                 <TableHead>Customer</TableHead>
@@ -602,7 +790,7 @@ function SalesPage() {
               {/* Loading state */}
               {loading && (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-12">
+                  <TableCell colSpan={11} className="text-center py-12">
                     <div className="flex items-center justify-center gap-2 text-muted-foreground text-sm">
                       <Loader2 className="h-4 w-4 animate-spin" />
                       Loading sales history…
@@ -614,7 +802,7 @@ function SalesPage() {
               {/* Error state */}
               {!loading && fetchError && (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-10">
+                  <TableCell colSpan={11} className="text-center py-10">
                     <div className="flex flex-col items-center gap-3">
                       <div className="flex items-center gap-2 text-destructive text-sm font-medium">
                         <AlertCircle className="h-4 w-4" />
@@ -638,8 +826,25 @@ function SalesPage() {
               {!loading && !fetchError && filtered.map((s) => {
                 const st = getSaleStatus(s);
                 const ret = getSaleReturnInfo(s, salesReturns);
+                const isSelected = selectedIds.has(s.id);
                 return (
-                  <TableRow key={s.id}>
+                  <TableRow key={s.id} className={isSelected ? "bg-primary/5" : undefined}>
+                    <TableCell className="text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select invoice ${s.id}`}
+                        className="h-4 w-4 cursor-pointer accent-primary"
+                        checked={isSelected}
+                        onChange={(e) => {
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(s.id);
+                            else next.delete(s.id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </TableCell>
                     <TableCell className="font-medium font-mono text-xs">{s.id}</TableCell>
                     <TableCell className="text-xs whitespace-nowrap">
                       {new Date(s.date).toLocaleString("en-IN", {
@@ -716,10 +921,26 @@ function SalesPage() {
                           size="icon"
                           variant="ghost"
                           className="h-8 w-8"
-                          title="Print bill"
-                          onClick={() => printReceipt(s, printer, medicines)}
+                          title="Print invoice"
+                          onClick={() =>
+                            printInvoiceWithAutoShare({
+                              sale: s,
+                              printer,
+                              medicines,
+                              tenantId: activeTenantId,
+                            })
+                          }
                         >
                           <Printer className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-8 w-8 text-emerald-600 hover:text-emerald-700"
+                          title="Share / Download PDF / QR"
+                          onClick={() => setShareSale(s)}
+                        >
+                          <Share2 className="h-4 w-4" />
                         </Button>
                         {isShopAdmin && s.status !== "cancelled" && ret.totalReturned === 0 && (
                           <Button
@@ -769,7 +990,7 @@ function SalesPage() {
               })}
               {!loading && !fetchError && filtered.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={10} className="text-center py-12 text-muted-foreground">
+                  <TableCell colSpan={11} className="text-center py-12 text-muted-foreground">
                     No sales found for the selected period.
                   </TableCell>
                 </TableRow>
@@ -956,6 +1177,17 @@ function SalesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <InvoiceShareDialog
+        open={Boolean(shareSale)}
+        onOpenChange={(open) => {
+          if (!open) setShareSale(null);
+        }}
+        sale={shareSale}
+        printer={printer}
+        medicines={medicines}
+        tenantId={activeTenantId}
+      />
     </div>
   );
 }

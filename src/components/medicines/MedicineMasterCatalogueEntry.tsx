@@ -19,6 +19,7 @@ import {
   ChevronUp,
   ShoppingCart,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import type { CatalogueMedicine } from "@/lib/catalogue-supabase";
 import {
@@ -30,14 +31,31 @@ import {
   validateMedicineEntrySettings,
   addOpeningStockMedicine,
 } from "@/lib/data-entry-supabase";
-import { actions, type Supplier } from "@/lib/store";
+import { actions, useStore, type Supplier } from "@/lib/store";
 import { deduplicateSuppliers } from "@/lib/suppliers-supabase";
-import { calculatePurchaseLine } from "@/lib/purchase-calc";
+import { findMatchingMedicine } from "@/lib/medicines-supabase";
+import { calculatePurchaseLine, calculatePurchaseInvoiceTotals } from "@/lib/purchase-calc";
 import { parseNumericPack, isDosageFormKeyword } from "@/lib/medicine-units";
 import { ExpiryMonthYearPicker } from "./ExpiryMonthYearPicker";
 import { AddSupplierDialog } from "./AddSupplierDialog";
 import type { Medicine } from "@/data/medicines";
 import { toast } from "sonner";
+import { CatalogueSyncStatusCard } from "@/components/catalogue/CatalogueSyncStatusCard";
+
+const DEFAULT_MANUAL_MEDICINE_TYPES = [
+  "Tablet",
+  "Capsule",
+  "Syrup",
+  "Injection",
+  "Drops",
+  "Ointment",
+  "Cream",
+  "Gel",
+  "Powder",
+  "Inhaler",
+  "Suspension",
+  "Solution",
+];
 
 interface MedicineMasterCatalogueEntryProps {
   tenantId: string;
@@ -45,6 +63,7 @@ interface MedicineMasterCatalogueEntryProps {
   settings: ShopDataEntrySettings;
   suppliers: Supplier[];
   existingMedicines: Medicine[];
+  medicineTypes?: string[];
   onMedicineAdded?: (med: Medicine) => void;
 }
 
@@ -137,8 +156,10 @@ export function MedicineMasterCatalogueEntry({
   settings,
   suppliers,
   existingMedicines,
+  medicineTypes = [],
   onMedicineAdded,
 }: MedicineMasterCatalogueEntryProps) {
+  const purchases = useStore((s) => s.purchases);
   // ── Top Persistent Purchase Details Header State ────────────────────────────
   const [purchaseSupplierId, setPurchaseSupplierId] = useState("");
   const [loadingSuppliers, setLoadingSuppliers] = useState(false);
@@ -148,6 +169,7 @@ export function MedicineMasterCatalogueEntry({
   const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [activePurchaseId, setActivePurchaseId] = useState<string | null>(null);
   const [activePurchaseItemsCount, setActivePurchaseItemsCount] = useState(0);
+  const [removingItemIdx, setRemovingItemIdx] = useState<number | null>(null);
 
   // Dynamically load active tenant suppliers on mount / tenant change
   useEffect(() => {
@@ -185,11 +207,62 @@ export function MedicineMasterCatalogueEntry({
   const [showResults, setShowResults] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [hasMoreResults, setHasMoreResults] = useState(false);
+  const [loadingMoreResults, setLoadingMoreResults] = useState(false);
+  const abortCtrlRef = useRef<AbortController | null>(null);
 
   // ── Selected Medicine & Entry Section State ────────────────────────────────
   const [selectedMed, setSelectedMed] = useState<CatalogueMedicine | null>(null);
   const [isSectionVisible, setIsSectionVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // ── Inline Manual Medicine Entry State ─────────────────────────────────────
+  const [isManualOpen, setIsManualOpen] = useState(false);
+  const [manualName, setManualName] = useState("");
+  const [manualType, setManualType] = useState("Tablet");
+  const [manualCustomType, setManualCustomType] = useState("");
+  const [manualPackSize, setManualPackSize] = useState("10");
+  const [manualBatch, setManualBatch] = useState("");
+  const [manualExpiry, setManualExpiry] = useState("");
+  const [manualMrp, setManualMrp] = useState("");
+  const [manualPurchaseRate, setManualPurchaseRate] = useState("");
+  const [manualQuantity, setManualQuantity] = useState("1");
+  const [manualGst, setManualGst] = useState("5");
+  const [manualSubmitting, setManualSubmitting] = useState(false);
+
+  const manualTypeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of [...DEFAULT_MANUAL_MEDICINE_TYPES, ...medicineTypes]) {
+      const clean = (t || "").trim();
+      if (clean && !map.has(clean.toLowerCase())) {
+        map.set(clean.toLowerCase(), clean);
+      }
+    }
+    return Array.from(map.values());
+  }, [medicineTypes]);
+
+  const activePurchase = useMemo(() => {
+    if (activePurchaseId) {
+      const byId = purchases.find((p) => p.id === activePurchaseId);
+      if (byId) return byId;
+    }
+    const cleanInv = purchaseInvoiceNo.trim().toLowerCase();
+    const cleanSup = (selectedSupplier?.name || "").trim().toLowerCase();
+    if (!cleanInv && !cleanSup) return null;
+    return (
+      purchases.find(
+        (p) =>
+          (p.invoiceNo || "").trim().toLowerCase() === (cleanInv || `op-${purchaseDate}`.toLowerCase()) &&
+          (!cleanSup || (p.supplier || "").trim().toLowerCase() === cleanSup) &&
+          (p.date || "").trim() === purchaseDate
+      ) || null
+    );
+  }, [purchases, activePurchaseId, purchaseInvoiceNo, selectedSupplier, purchaseDate]);
+
+  const activePurchaseTotals = useMemo(
+    () => (activePurchase ? calculatePurchaseInvoiceTotals(activePurchase.items) : null),
+    [activePurchase]
+  );
 
   const searchSeqRef = useRef(0);
   const suggestionListRef = useRef<HTMLDivElement | null>(null);
@@ -262,10 +335,11 @@ export function MedicineMasterCatalogueEntry({
     setActivePurchaseItemsCount(0);
   };
 
-  // Debounced smart catalogue search (280ms) with stale-response protection
+  // Debounced smart catalogue search (280ms) with AbortController + stale-response protection
   useEffect(() => {
     const q = catalogueQuery.trim();
     const requestSeq = ++searchSeqRef.current;
+    abortCtrlRef.current?.abort();
 
     if (!q) {
       setResults([]);
@@ -275,22 +349,30 @@ export function MedicineMasterCatalogueEntry({
       setHasSearched(false);
       setShowResults(false);
       setHighlightedIndex(-1);
+      setHasMoreResults(false);
       setSearching(false);
       return;
     }
 
+    const controller = new AbortController();
+    abortCtrlRef.current = controller;
     setSearching(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await searchCatalogueSmart(q, 20);
-        if (searchSeqRef.current !== requestSeq) return;
+        const res = await searchCatalogueSmart(q, 20, 0, controller.signal);
+        if (searchSeqRef.current !== requestSeq || controller.signal.aborted) return;
         setResults(res.results);
         setSuggestion(res.suggestion);
         setBestMatchType(res.bestMatchType);
         setBestMatchReason(res.bestMatchReason);
+        setHasMoreResults(Boolean(res.hasMore));
         setHasSearched(true);
         setShowResults(true);
         setHighlightedIndex(res.results.length > 0 ? 0 : -1);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("[MedicineMasterCatalogueEntry] search error:", err);
+        }
       } finally {
         if (searchSeqRef.current === requestSeq) {
           setSearching(false);
@@ -300,8 +382,34 @@ export function MedicineMasterCatalogueEntry({
 
     return () => {
       clearTimeout(timer);
+      controller.abort();
     };
   }, [catalogueQuery]);
+
+  const handleLoadMoreCatalogueResults = async () => {
+    const q = catalogueQuery.trim();
+    if (!q || loadingMoreResults || !hasMoreResults) return;
+    const requestSeq = searchSeqRef.current;
+    setLoadingMoreResults(true);
+    try {
+      const res = await searchCatalogueSmart(q, 20, results.length);
+      if (searchSeqRef.current !== requestSeq) return;
+      setResults((prev) => {
+        const seen = new Set(prev.map((m) => m.medicine_id));
+        const next = [...prev];
+        for (const r of res.results) {
+          if (!seen.has(r.medicine_id)) {
+            seen.add(r.medicine_id);
+            next.push(r);
+          }
+        }
+        return next;
+      });
+      setHasMoreResults(Boolean(res.hasMore));
+    } finally {
+      setLoadingMoreResults(false);
+    }
+  };
 
   // Keep highlighted option visible when using ArrowUp/ArrowDown
   useEffect(() => {
@@ -312,8 +420,37 @@ export function MedicineMasterCatalogueEntry({
     activeEl?.scrollIntoView({ block: "nearest" });
   }, [highlightedIndex]);
 
+  const resetManualFields = (prefillName = "") => {
+    setManualName(prefillName);
+    setManualType("Tablet");
+    setManualCustomType("");
+    setManualPackSize("10");
+    setManualBatch("");
+    setManualExpiry("");
+    setManualMrp("");
+    setManualPurchaseRate("");
+    setManualQuantity("1");
+    setManualGst("5");
+  };
+
+  const handleOpenManualEntry = (prefillName?: string) => {
+    const cleanPrefill = (prefillName ?? catalogueQuery).trim();
+    setSelectedMed(null);
+    setIsSectionVisible(false);
+    setShowResults(false);
+    setHighlightedIndex(-1);
+    resetManualFields(cleanPrefill);
+    setIsManualOpen(true);
+  };
+
+  const handleCancelManualEntry = () => {
+    setIsManualOpen(false);
+    resetManualFields("");
+  };
+
   const handleSelectCatalogueMedicine = (med: CatalogueMedicine) => {
     const catalogueMrp = resolveCatalogueMrp(med);
+    setIsManualOpen(false);
     setSelectedMed(med);
     setIsSectionVisible(true);
 
@@ -389,11 +526,164 @@ export function MedicineMasterCatalogueEntry({
     );
   }, [quantity, extraQty, packSize, dosageForm, medicineType, selectedMed, settings.show_extra_qty]);
 
+  const resolvedManualType = useMemo(() => {
+    return manualType === "__other__" ? manualCustomType.trim() : manualType.trim();
+  }, [manualType, manualCustomType]);
+
+  const manualStockBreakdown = useMemo(() => {
+    const qtyNum = Number(manualQuantity) || 0;
+    return computeMedicineEntryStock(
+      qtyNum,
+      manualPackSize || "1",
+      0,
+      resolvedManualType || "Tablet"
+    );
+  }, [manualQuantity, manualPackSize, resolvedManualType]);
+
+  const manualMatchedExisting = useMemo(() => {
+    const clean = manualName.trim();
+    if (!clean) return null;
+    return findMatchingMedicine({ name: clean }, existingMedicines);
+  }, [manualName, existingMedicines]);
+
+  const manualDuplicateBatch = useMemo(() => {
+    return checkDuplicateBatch(existingMedicines, manualName, manualBatch);
+  }, [existingMedicines, manualName, manualBatch]);
+
   const duplicateBatch = useMemo(() => {
     return checkDuplicateBatch(existingMedicines, name, batch);
   }, [existingMedicines, name, batch]);
 
   const catalogueMrpValue = useMemo(() => resolveCatalogueMrp(selectedMed), [selectedMed]);
+
+  /**
+   * Shared commit pipeline for both Catalogue-selected and Manual-entry medicines:
+   * 1. Saves shop inventory batch via `addOpeningStockMedicine` (auto-reuses existing code & rack/box).
+   * 2. Appends line to active Purchase header via `actions.upsertPurchaseItemFromMedicineMaster`
+   *    using `calculatePurchaseLine` without double-updating stock.
+   */
+  const commitMedicinePurchaseEntry = async (params: {
+    catalogueId?: string;
+    matchedCode?: string;
+    name: string;
+    manufacturer: string;
+    drugComposition: string;
+    strength: string;
+    medicineType: string;
+    category: string;
+    hsn?: string;
+    packSizeNumber?: number;
+    packUnit?: string;
+    batch: string;
+    expiry: string;
+    purchaseRate: number;
+    mrp: number;
+    packsQty: number;
+    looseExtra: number;
+    totalUnits: number;
+    effectivePackSize: number;
+    gstNum: number;
+  }): Promise<Medicine | null> => {
+    const matchedSupplier = selectedSupplier;
+    const resolvedSupplierName = matchedSupplier ? matchedSupplier.name : "Opening Stock";
+
+    const res = await addOpeningStockMedicine(
+      tenantId,
+      {
+        catalogue_id: params.catalogueId,
+        code: params.matchedCode,
+        name: params.name.trim(),
+        manufacturer: params.manufacturer.trim(),
+        drug_composition: params.drugComposition.trim(),
+        strength: params.strength.trim(),
+        type: params.medicineType.trim(),
+        category: params.category,
+        hsn: params.hsn?.trim() || undefined,
+        pack: params.packSizeNumber,
+        pack_unit: params.packUnit?.trim() || undefined,
+        supplier: resolvedSupplierName,
+        supplierId: matchedSupplier ? matchedSupplier.id : undefined,
+        invoiceNo: purchaseInvoiceNo.trim() || undefined,
+        batch: params.batch.trim(),
+        expiry: params.expiry.trim(),
+        cost: params.purchaseRate,
+        mrp: params.mrp,
+        stock: params.packsQty,
+        extra_qty: params.looseExtra,
+        totalUnits: params.totalUnits,
+        gst: params.gstNum,
+        skipAutoStorage: true,
+      },
+      actor
+    );
+
+    if (!res.success || !res.medicine) {
+      toast.error(res.error || "Failed to add medicine to inventory.");
+      return null;
+    }
+
+    const createdMed = res.medicine;
+
+    if (purchaseInvoiceNo.trim() || matchedSupplier) {
+      const effectiveInv = purchaseInvoiceNo.trim() || `OP-${purchaseDate}`;
+      const lineCalc = calculatePurchaseLine({
+        name: createdMed.name,
+        batch: createdMed.batch,
+        expiry: createdMed.expiry,
+        stockUnits: createdMed.stock,
+        rate: params.purchaseRate,
+        gst: params.gstNum,
+        mrp: params.mrp,
+        pack: createdMed.pack,
+        packSize: params.effectivePackSize,
+        unit: createdMed.units || "",
+      });
+
+      const purchaseRes = await actions.upsertPurchaseItemFromMedicineMaster(
+        {
+          purchaseId: activePurchaseId,
+          date: purchaseDate || new Date().toISOString().slice(0, 10),
+          supplier: resolvedSupplierName,
+          supplierId: matchedSupplier?.id,
+          invoiceNo: effectiveInv,
+          lineTotal: lineCalc.lineTotal,
+          item: {
+            name: createdMed.name,
+            batch: createdMed.batch,
+            qty: createdMed.stock,
+            extraQty: params.looseExtra,
+            packSize: params.effectivePackSize,
+            rate: params.purchaseRate,
+            gst: params.gstNum,
+            mrp: params.mrp,
+            expiry: createdMed.expiry,
+            pack: createdMed.pack,
+            units: createdMed.units,
+            medicineId: createdMed.id,
+            code: createdMed.code,
+          },
+        },
+        actor
+      );
+
+      if (purchaseRes?.purchase) {
+        setActivePurchaseId(purchaseRes.purchase.id);
+        setActivePurchaseItemsCount(purchaseRes.purchase.items?.length || activePurchaseItemsCount + 1);
+      }
+      if (purchaseRes?.error) {
+        toast.warning(`Medicine saved to inventory, but purchase record warning: ${purchaseRes.error}`);
+      }
+    }
+
+    toast.success(
+      `Added ${createdMed.name} (${params.packsQty} packs${
+        params.looseExtra > 0 ? ` + ${params.looseExtra} extra` : ""
+      } = ${createdMed.stock} total units)${createdMed.code ? ` · ID: ${createdMed.code}` : ""}`
+    );
+
+    onMedicineAdded?.(createdMed);
+    return createdMed;
+  };
 
   const handleAddMedicineSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -480,11 +770,6 @@ export function MedicineMasterCatalogueEntry({
         ? batch.trim() || `OP-${Date.now().toString().slice(-6)}`
         : `OP-${Date.now().toString().slice(-6)}`;
 
-    const matchedSupplier = selectedSupplier;
-    const resolvedSupplierName = matchedSupplier
-      ? matchedSupplier.name
-      : "Opening Stock";
-
     const packsQty = Math.max(1, Math.floor(Number(quantity) || 1));
     const looseExtra = settings.show_extra_qty ? Math.max(0, Math.floor(Number(extraQty) || 0)) : 0;
     const finalTotalUnits =
@@ -494,103 +779,30 @@ export function MedicineMasterCatalogueEntry({
 
     setSubmitting(true);
     try {
-      // 1. Save batch into Shop Inventory (`public.medicines`) — never modifies global catalogue!
-      const res = await addOpeningStockMedicine(
-        tenantId,
-        {
-          catalogue_id: selectedMed.medicine_id,
-          name: name.trim(),
-          manufacturer: manufacturer.trim(),
-          drug_composition: composition.trim(),
-          strength: strength.trim(),
-          type: (medicineType || dosageForm || "").trim(),
-          category: customCategory,
-          hsn: hsn.trim() || undefined,
-          pack: packSize.trim() ? parseInt(packSize.replace(/[^0-9]/g, ""), 10) || undefined : undefined,
-          pack_unit: packUnit.trim() || undefined,
-          supplier: resolvedSupplierName,
-          supplierId: matchedSupplier ? matchedSupplier.id : undefined,
-          invoiceNo: purchaseInvoiceNo.trim() || undefined,
-          batch: effectiveBatch,
-          expiry: effectiveExpiryForValidation,
-          cost: pRateNum,
-          mrp: mrpNum,
-          stock: packsQty,
-          extra_qty: looseExtra,
-          totalUnits: finalTotalUnits,
-          gst: gstNum,
-          skipAutoStorage: true,
-        },
-        actor
-      );
+      const createdMed = await commitMedicinePurchaseEntry({
+        catalogueId: selectedMed.medicine_id,
+        name,
+        manufacturer,
+        drugComposition: composition,
+        strength,
+        medicineType: medicineType || dosageForm,
+        category: customCategory,
+        hsn,
+        packSizeNumber: packSize.trim() ? parseInt(packSize.replace(/[^0-9]/g, ""), 10) || undefined : undefined,
+        packUnit,
+        batch: effectiveBatch,
+        expiry: effectiveExpiryForValidation,
+        purchaseRate: pRateNum,
+        mrp: mrpNum,
+        packsQty,
+        looseExtra,
+        totalUnits: finalTotalUnits,
+        effectivePackSize: stockBreakdown.packSize,
+        gstNum,
+      });
 
-      if (!res.success || !res.medicine) {
-        toast.error(res.error || "Failed to add medicine to inventory.");
-        return;
-      }
+      if (!createdMed) return;
 
-      const createdMed = res.medicine;
-
-      // 2. Record under shared Purchase Header (`public.purchases` + `public.purchase_items`)
-      // whenever an Invoice Number or Registered Supplier is specified, without double-adding stock!
-      if (purchaseInvoiceNo.trim() || matchedSupplier) {
-        const effectiveInv = purchaseInvoiceNo.trim() || `OP-${purchaseDate}`;
-        const lineCalc = calculatePurchaseLine({
-          name: createdMed.name,
-          batch: createdMed.batch,
-          expiry: createdMed.expiry,
-          stockUnits: createdMed.stock,
-          rate: pRateNum,
-          gst: gstNum,
-          mrp: mrpNum,
-          pack: createdMed.pack,
-          packSize: stockBreakdown.packSize,
-          unit: createdMed.units || "",
-        });
-
-        const purchaseRes = await actions.upsertPurchaseItemFromMedicineMaster(
-          {
-            purchaseId: activePurchaseId,
-            date: purchaseDate || new Date().toISOString().slice(0, 10),
-            supplier: resolvedSupplierName,
-            supplierId: matchedSupplier?.id,
-            invoiceNo: effectiveInv,
-            lineTotal: lineCalc.lineTotal,
-            item: {
-              name: createdMed.name,
-              batch: createdMed.batch,
-              qty: createdMed.stock,
-              extraQty: looseExtra,
-              packSize: stockBreakdown.packSize,
-              rate: pRateNum,
-              gst: gstNum,
-              mrp: mrpNum,
-              expiry: createdMed.expiry,
-              pack: createdMed.pack,
-              units: createdMed.units,
-              medicineId: createdMed.id,
-              code: createdMed.code,
-            },
-          },
-          actor
-        );
-
-        if (purchaseRes?.purchase) {
-          setActivePurchaseId(purchaseRes.purchase.id);
-          setActivePurchaseItemsCount(purchaseRes.purchase.items?.length || activePurchaseItemsCount + 1);
-        }
-        if (purchaseRes?.error) {
-          toast.warning(`Medicine saved to inventory, but purchase record warning: ${purchaseRes.error}`);
-        }
-      }
-
-      toast.success(
-        `Added ${createdMed.name} (${packsQty} packs${looseExtra > 0 ? ` + ${looseExtra} extra` : ""
-        } = ${createdMed.stock} total units)${createdMed.code ? ` · ID: ${createdMed.code}` : ""
-        }`
-      );
-
-      onMedicineAdded?.(createdMed);
       // Clear selected medicine & collapse entry form; keep Supplier, Invoice & Purchase Date intact!
       setSelectedMed(null);
       setIsSectionVisible(false);
@@ -600,6 +812,137 @@ export function MedicineMasterCatalogueEntry({
       setHighlightedIndex(-1);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleManualMedicineSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+
+    if (settings.show_supplier && settings.require_supplier && !selectedSupplier) {
+      toast.error("Please select a Supplier in Purchase Details.");
+      return;
+    }
+    const invoiceRequired =
+      settings.show_invoice_no &&
+      (settings.require_invoice_no || Boolean(selectedSupplier));
+    if (invoiceRequired && !purchaseInvoiceNo.trim()) {
+      toast.error("Please enter Invoice Number in Purchase Details.");
+      return;
+    }
+
+    const cleanName = manualName.trim();
+    if (!cleanName) {
+      toast.error("Medicine Name is required.");
+      return;
+    }
+    if (!resolvedManualType) {
+      toast.error("Medicine Type is required.");
+      return;
+    }
+
+    const parsedPack = parseInt(manualPackSize.replace(/[^0-9]/g, ""), 10);
+    if (!manualPackSize.trim() || isNaN(parsedPack) || parsedPack <= 0) {
+      toast.error("Pack Size must be a positive whole number (e.g. 1, 10, 15).");
+      return;
+    }
+
+    const cleanBatch = manualBatch.trim();
+    if (!cleanBatch) {
+      toast.error("Batch Number is required.");
+      return;
+    }
+    if (manualDuplicateBatch) {
+      toast.error(`Batch "${cleanBatch}" already exists for "${cleanName}".`);
+      return;
+    }
+
+    const cleanExpiry = manualExpiry.trim();
+    if (!cleanExpiry) {
+      toast.error("Expiry Date is required.");
+      return;
+    }
+
+    const mrpNum = Number(manualMrp);
+    if (!manualMrp.trim() || !Number.isFinite(mrpNum) || mrpNum <= 0) {
+      toast.error("MRP must be a valid positive number greater than ₹0.");
+      return;
+    }
+
+    const rateNum = Number(manualPurchaseRate);
+    if (manualPurchaseRate.trim() === "" || !Number.isFinite(rateNum) || rateNum < 0) {
+      toast.error("Purchase Rate must be a valid non-negative number.");
+      return;
+    }
+
+    const qtyNum = Number(manualQuantity);
+    if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
+      toast.error("Quantity (Packs) must be a positive whole number.");
+      return;
+    }
+
+    const gstNum = Number(manualGst) || 0;
+    const totalUnits =
+      manualStockBreakdown.totalUnits > 0
+        ? manualStockBreakdown.totalUnits
+        : qtyNum * parsedPack;
+
+    setManualSubmitting(true);
+    try {
+      const createdMed = await commitMedicinePurchaseEntry({
+        matchedCode: manualMatchedExisting?.code,
+        name: cleanName,
+        manufacturer: manualMatchedExisting?.company || "",
+        drugComposition: manualMatchedExisting?.generic || "",
+        strength: "",
+        medicineType: resolvedManualType,
+        category: manualMatchedExisting?.category || "Branded",
+        hsn: manualMatchedExisting?.hsn || "30049099",
+        packSizeNumber: parsedPack,
+        packUnit: manualMatchedExisting?.units || "",
+        batch: cleanBatch,
+        expiry: cleanExpiry,
+        purchaseRate: rateNum,
+        mrp: mrpNum,
+        packsQty: qtyNum,
+        looseExtra: 0,
+        totalUnits,
+        effectivePackSize: manualStockBreakdown.packSize,
+        gstNum,
+      });
+
+      if (!createdMed) return;
+
+      // Reset medicine fields so multiple manual medicines can be added sequentially to this purchase invoice!
+      resetManualFields("");
+      setCatalogueQuery("");
+      setResults([]);
+      setShowResults(false);
+    } finally {
+      setManualSubmitting(false);
+    }
+  };
+
+  const handleRemovePurchaseItem = async (itemIndex: number) => {
+    if (!activePurchase || removingItemIdx !== null) return;
+    setRemovingItemIdx(itemIndex);
+    try {
+      const res = await actions.removePurchaseItemFromMedicineMaster(
+        { purchaseId: activePurchase.id, itemIndex },
+        actor
+      );
+      if (res.error) {
+        toast.warning(`Purchase updated with sync warning: ${res.error}`);
+      } else if (res.removedItem) {
+        toast.success(`Removed ${res.removedItem.name} (${res.removedItem.batch}) from purchase invoice.`);
+      }
+      if (!res.purchase) {
+        setActivePurchaseId(null);
+        setActivePurchaseItemsCount(0);
+      } else {
+        setActivePurchaseItemsCount(res.purchase.items.length);
+      }
+    } finally {
+      setRemovingItemIdx(null);
     }
   };
 
@@ -742,6 +1085,7 @@ export function MedicineMasterCatalogueEntry({
 
       {/* ── SECTION B: MEDICINE CATALOGUE SEARCH BAR & SUGGESTIONS ── */}
       <Card className="p-3 border border-emerald-500/30 bg-card shadow-2xs space-y-2">
+        <CatalogueSyncStatusCard compact className="border-slate-200/80 shadow-none" />
         <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-emerald-600 pointer-events-none" />
@@ -828,8 +1172,18 @@ export function MedicineMasterCatalogueEntry({
             className="border rounded-lg divide-y max-h-80 overflow-y-auto bg-background overscroll-contain"
           >
             {results.length === 0 ? (
-              <div className="p-4 text-center text-xs text-muted-foreground">
-                No catalogue medicines matched &ldquo;{catalogueQuery.trim()}&rdquo;. Check spelling or use <strong>+ Add Medicine</strong> to add manually.
+              <div className="p-4 text-center space-y-2.5 text-xs text-muted-foreground">
+                <div>
+                  No catalogue medicines matched &ldquo;{catalogueQuery.trim()}&rdquo;. Check spelling or add this medicine manually under your Purchase Details.
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleOpenManualEntry(catalogueQuery.trim())}
+                  className="h-8.5 px-3.5 text-xs font-semibold gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add New Medicine Manually
+                </Button>
               </div>
             ) : (
               results.map((item, idx) => {
@@ -929,6 +1283,23 @@ export function MedicineMasterCatalogueEntry({
                   </button>
                 );
               })
+            )}
+            {hasMoreResults && (
+              <div className="p-2 bg-muted/30 flex items-center justify-between gap-2 text-xs">
+                <span className="text-[11px] text-muted-foreground">
+                  Showing {results.length} suggestions
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingMoreResults}
+                  onClick={handleLoadMoreCatalogueResults}
+                  className="h-7 px-3 text-xs"
+                >
+                  {loadingMoreResults ? "Loading..." : "Load Next 20 Matches"}
+                </Button>
+              </div>
             )}
           </div>
         )}
@@ -1362,6 +1733,366 @@ export function MedicineMasterCatalogueEntry({
           </form>
         </Card>
       )}
+
+      {/* ── SECTION D: INLINE MANUAL MEDICINE ENTRY FORM ── */}
+      {isManualOpen && !selectedMed && (
+        <Card className="border border-blue-200/80 bg-card shadow-2xs" data-testid="manual-medicine-entry-card">
+          <div className="px-3.5 py-3 border-b bg-blue-50/40 dark:bg-blue-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="h-9 w-9 rounded-lg border bg-background text-blue-600 flex items-center justify-center shrink-0">
+                <Pill className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h2 className="text-sm sm:text-base font-bold text-foreground">
+                    Add New Medicine Manually
+                  </h2>
+                  <Badge variant="outline" className="text-[10px] px-1.5 py-0 border-blue-300 bg-blue-50 text-blue-700">
+                    Manual Entry
+                  </Badge>
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  Enter medicine &amp; pricing details below. Stock and purchase records integrate with Purchase Details above.
+                </p>
+              </div>
+            </div>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleCancelManualEntry}
+              disabled={manualSubmitting}
+              className="h-8 text-xs gap-1 text-muted-foreground hover:text-foreground self-end sm:self-center"
+            >
+              <X className="h-3.5 w-3.5" /> Cancel
+            </Button>
+          </div>
+
+          <form onSubmit={handleManualMedicineSubmit} className="p-3.5 sm:p-4 space-y-3.5">
+            {manualMatchedExisting && (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-blue-50 border border-blue-200 text-xs text-blue-800">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                <span>
+                  Existing shop medicine matched: <strong>{manualMatchedExisting.name}</strong>
+                  {manualMatchedExisting.code ? ` (#${manualMatchedExisting.code})` : ""} — existing Medicine ID &amp; storage location will be reused for this batch.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <EditableInputField
+                label="Medicine Name"
+                required
+                value={manualName}
+                onChange={setManualName}
+                placeholder="e.g. Paracetamol 650"
+              />
+
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">
+                  Medicine Type <span className="text-rose-500 ml-0.5">*</span>
+                </Label>
+                <select
+                  aria-label="Manual Medicine Type"
+                  value={manualType}
+                  onChange={(e) => setManualType(e.target.value)}
+                  className="flex h-9 sm:h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <option value="">Choose Medicine Type...</option>
+                  {manualTypeOptions.map((tOpt) => (
+                    <option key={tOpt} value={tOpt}>
+                      {tOpt}
+                    </option>
+                  ))}
+                  <option value="__other__">Other (Custom)</option>
+                </select>
+                {manualType === "__other__" && (
+                  <Input
+                    aria-label="Custom Medicine Type"
+                    value={manualCustomType}
+                    onChange={(e) => setManualCustomType(e.target.value)}
+                    placeholder="Enter custom type (e.g. Spray)"
+                    className="h-9 sm:h-8 text-xs bg-background mt-1.5"
+                  />
+                )}
+              </div>
+
+              <EditableInputField
+                label="Pack Size"
+                required
+                type="number"
+                min="1"
+                step="1"
+                value={manualPackSize}
+                onChange={(v) => setManualPackSize(v.replace(/[^0-9]/g, ""))}
+                placeholder="e.g. 10"
+              />
+
+              <EditableInputField
+                label="Batch Number"
+                required
+                value={manualBatch}
+                onChange={setManualBatch}
+                placeholder="e.g. B-2026-01"
+              />
+
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">
+                  Expiry Date <span className="text-rose-500 ml-0.5">*</span>
+                </Label>
+                <ExpiryMonthYearPicker
+                  value={manualExpiry}
+                  onChange={setManualExpiry}
+                  ariaLabel="Manual Expiry Date"
+                />
+              </div>
+
+              <EditableInputField
+                label="MRP (₹)"
+                required
+                type="number"
+                step="0.01"
+                min="0"
+                value={manualMrp}
+                onChange={setManualMrp}
+                placeholder="e.g. 45.00"
+              />
+
+              <EditableInputField
+                label="Purchase Rate (₹)"
+                required
+                type="number"
+                step="0.01"
+                min="0"
+                value={manualPurchaseRate}
+                onChange={setManualPurchaseRate}
+                placeholder="e.g. 32.50"
+              />
+
+              <EditableInputField
+                label="Quantity (Packs)"
+                required
+                type="number"
+                min="1"
+                step="1"
+                value={manualQuantity}
+                onChange={(v) => setManualQuantity(v.replace(/[^0-9]/g, ""))}
+                placeholder="1"
+              />
+
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">GST (%)</Label>
+                <select
+                  aria-label="Manual GST (%)"
+                  value={manualGst}
+                  onChange={(e) => setManualGst(e.target.value)}
+                  className="flex h-9 sm:h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <option value="0">0%</option>
+                  <option value="5">5%</option>
+                  <option value="12">12%</option>
+                  <option value="18">18%</option>
+                </select>
+              </div>
+            </div>
+
+            {manualDuplicateBatch && (
+              <div className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Batch &ldquo;{manualBatch.trim()}&rdquo; already exists for &ldquo;{manualName.trim()}&rdquo;. Enter a new batch number to avoid duplicate records.
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-border/60">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <span className="text-muted-foreground">
+                  Quantity:{" "}
+                  <strong className="text-foreground tabular-nums">{manualStockBreakdown.qtyPacks}</strong> Packs
+                </span>
+                <Badge className="bg-emerald-600/15 text-emerald-800 dark:text-emerald-300 border-emerald-300 hover:bg-emerald-600/20 font-semibold text-xs">
+                  Total Stock Units: {manualStockBreakdown.totalUnits} ({manualStockBreakdown.unitLabel})
+                </Badge>
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCancelManualEntry}
+                  disabled={manualSubmitting}
+                  className="h-9 sm:h-8.5 text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={manualSubmitting || manualDuplicateBatch}
+                  className="h-9 sm:h-8.5 px-4 text-xs font-semibold gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  {manualSubmitting ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Adding...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3.5 w-3.5" /> Add Medicine
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </Card>
+      )}
+
+      {/* ── SECTION E: ACTIVE PURCHASE ITEMS LIST (CATALOGUE + MANUAL COMBINED) ── */}
+      {activePurchase && activePurchase.items.length > 0 && (
+        <Card className="border shadow-2xs bg-card overflow-hidden" data-testid="active-purchase-items-card">
+          <div className="px-3.5 py-2.5 border-b bg-slate-50/70 dark:bg-slate-900/30 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <ShoppingCart className="h-4 w-4 text-blue-600 shrink-0" />
+              <span className="font-bold text-foreground">Purchase Invoice Items</span>
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                Inv: {activePurchase.invoiceNo}
+              </Badge>
+              <span className="text-muted-foreground">
+                Supplier: <strong className="text-foreground">{activePurchase.supplier}</strong>
+              </span>
+              <span className="text-muted-foreground">· Date: {activePurchase.date}</span>
+            </div>
+
+            {activePurchaseTotals && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  Items: <strong className="text-foreground tabular-nums">{activePurchaseTotals.itemCount}</strong>
+                </span>
+                <Badge className="bg-emerald-600 text-white text-xs tabular-nums">
+                  Invoice Total: ₹{activePurchaseTotals.grandTotal.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </Badge>
+              </div>
+            )}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden md:block overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-muted/50 text-muted-foreground border-b">
+                <tr>
+                  <th className="text-left font-semibold px-3 py-2">#</th>
+                  <th className="text-left font-semibold px-3 py-2">Medicine</th>
+                  <th className="text-left font-semibold px-3 py-2">Batch &amp; Expiry</th>
+                  <th className="text-right font-semibold px-3 py-2">Pack</th>
+                  <th className="text-right font-semibold px-3 py-2">Stock Units</th>
+                  <th className="text-right font-semibold px-3 py-2">Purchase Rate</th>
+                  <th className="text-right font-semibold px-3 py-2">MRP</th>
+                  <th className="text-right font-semibold px-3 py-2">GST</th>
+                  <th className="text-right font-semibold px-3 py-2">Line Total</th>
+                  <th className="text-right font-semibold px-3 py-2">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {activePurchase.items.map((item, idx) => {
+                  const ext = item as typeof item & { packSize?: number };
+                  const line = calculatePurchaseLine({
+                    name: item.name,
+                    batch: item.batch,
+                    expiry: item.expiry,
+                    stockUnits: item.qty,
+                    rate: item.rate,
+                    gst: item.gst,
+                    mrp: item.mrp,
+                    pack: item.pack,
+                    packSize: ext.packSize,
+                    unit: item.units || "",
+                  });
+                  return (
+                    <tr key={`${item.name}-${item.batch}-${idx}`} className="hover:bg-muted/30">
+                      <td className="px-3 py-2 text-muted-foreground tabular-nums">{idx + 1}</td>
+                      <td className="px-3 py-2 font-semibold text-foreground">{item.name}</td>
+                      <td className="px-3 py-2 text-muted-foreground">
+                        <span className="font-mono">{item.batch}</span>
+                        {item.expiry ? ` · Exp ${item.expiry}` : ""}
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums">{line.packSize}</td>
+                      <td className="px-3 py-2 text-right font-medium tabular-nums">{line.totalStockUnits}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">₹{line.packPurchaseRate.toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">₹{line.packMrp.toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">{line.gstPercent}%</td>
+                      <td className="px-3 py-2 text-right font-bold tabular-nums">₹{line.lineTotal.toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={removingItemIdx === idx}
+                          onClick={() => handleRemovePurchaseItem(idx)}
+                          className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 gap-1"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Remove
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Mobile Responsive Cards */}
+          <div className="md:hidden divide-y">
+            {activePurchase.items.map((item, idx) => {
+              const ext = item as typeof item & { packSize?: number };
+              const line = calculatePurchaseLine({
+                name: item.name,
+                batch: item.batch,
+                expiry: item.expiry,
+                stockUnits: item.qty,
+                rate: item.rate,
+                gst: item.gst,
+                mrp: item.mrp,
+                pack: item.pack,
+                packSize: ext.packSize,
+                unit: item.units || "",
+              });
+              return (
+                <div key={`${item.name}-${item.batch}-${idx}`} className="p-3 space-y-1.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold text-foreground break-words">
+                        {idx + 1}. {item.name}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Batch: <span className="font-mono">{item.batch}</span> · Exp: {item.expiry || "—"} · Pack: {line.packSize}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={removingItemIdx === idx}
+                      onClick={() => handleRemovePurchaseItem(idx)}
+                      className="h-7 px-2 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 gap-1 shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Remove
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground pt-1">
+                    <span>Units: <strong className="text-foreground">{line.totalStockUnits}</strong></span>
+                    <span>Rate: <strong className="text-foreground">₹{line.packPurchaseRate.toFixed(2)}</strong></span>
+                    <span>MRP: <strong className="text-foreground">₹{line.packMrp.toFixed(2)}</strong></span>
+                    <span>Total: <strong className="text-emerald-700">₹{line.lineTotal.toFixed(2)}</strong></span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
       <AddSupplierDialog
         open={addSupplierOpen}
         onOpenChange={setAddSupplierOpen}
@@ -1399,6 +2130,7 @@ function EditableInputField({
         {required && <span className="text-rose-500 ml-0.5">*</span>}
       </Label>
       <Input
+        aria-label={label}
         type={type}
         step={step}
         min={min}

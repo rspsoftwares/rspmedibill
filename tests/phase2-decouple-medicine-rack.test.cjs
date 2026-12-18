@@ -283,11 +283,11 @@ test("PHASE 2.4 – Runtime store addMedicine / bulkAddMedicines / updateMedicin
   global.window = {};
   global.localStorage = {
     getItem: () => null,
-    setItem: () => {},
+    setItem: () => { },
   };
   global.sessionStorage = {
     getItem: (k) => (k === "rsp_auth_user" ? JSON.stringify({ id: "u-1", tenantId: "T_TEST_PHASE2", role: "Admin" }) : null),
-    setItem: () => {},
+    setItem: () => { },
   };
 
   // Seed store with a mock locked medicine before calling actions

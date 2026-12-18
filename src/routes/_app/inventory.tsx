@@ -31,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { filterSearchMedicines, ScannerBurstTracker } from "@/lib/barcode-scanner";
 import { sb_searchMedicines, sb_lookupMedicinesByCode } from "@/lib/medicines-supabase";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 
 export const Route = createFileRoute("/_app/inventory")({
   head: () => ({
@@ -398,35 +399,37 @@ function InventoryPage() {
   };
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
       {/* Action Bar Header */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <PackageSearch className="h-6 w-6 text-primary" /> Inventory
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <PackageSearch className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Inventory
           </h1>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2">
           <Button
+            size="sm"
             onClick={handleDownloadExcel}
-            className="gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
+            className="h-9 gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-xs"
           >
-            <Download className="h-4 w-4" /> Download Excel
+            <Download className="h-3.5 w-3.5" /> Excel
           </Button>
 
           <Button
+            size="sm"
             variant="outline"
             onClick={handlePrintPDF}
-            className="gap-2 border-primary/40 hover:bg-primary/5 font-medium"
+            className="h-9 gap-1.5 border-primary/40 hover:bg-primary/5 font-medium text-xs"
           >
-            <Printer className="h-4 w-4 text-primary" /> Print / Download PDF
+            <Printer className="h-3.5 w-3.5 text-primary" /> Print / PDF
           </Button>
         </div>
       </div>
 
       {/* Stats Summary Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
         <Stat
           icon={Boxes}
           label="Filtered Products"
@@ -697,147 +700,230 @@ function InventoryPage() {
 function StockTable({ list }: { list: Medicine[] }) {
   const storageRules = useStore((s) => s.storageRules) || [];
   return (
-    <div className="overflow-x-auto rounded-md border">
-      <Table className="min-w-[1250px]">
-        <TableHeader>
-          <TableRow className="bg-muted/50">
-            <TableHead className="w-16">Code</TableHead>
-            <TableHead className="min-w-[200px]">Medicine Name</TableHead>
-            <TableHead className="text-center w-28 whitespace-nowrap">Location</TableHead>
+    <>
+      {/* Mobile Expandable Card View (< md) */}
+      <div className="md:hidden space-y-2.5">
+        {list.map((m) => {
+          const d = daysToExpiry(m.expiry);
+          const val = calculateMedicineValuation(m);
+          const addedDate = m.created_at ? new Date(m.created_at).toLocaleDateString("en-IN") : "—";
+          const hasLoc = Boolean(m.rack || (m.box_no && m.box_no !== "Branded" && m.box_no !== "Generic"));
+          const loc = hasLoc ? formatStorageLocation(m, undefined, storageRules) : "Unassigned";
+          const packs = val.packSize > 1 ? Math.floor(val.stockUnits / val.packSize) : val.stockUnits;
+          const extra = val.packSize > 1 ? val.stockUnits % val.packSize : 0;
 
-            <TableHead>MFR</TableHead>
-            <TableHead>Type</TableHead>
-            <TableHead>Category</TableHead>
-            <TableHead>HSN</TableHead>
-            <TableHead>Batch</TableHead>
-            <TableHead>Expiry</TableHead>
-            <TableHead>Pack</TableHead>
-            <TableHead className="text-right">P. Rate</TableHead>
-            <TableHead className="text-right">MRP</TableHead>
-            <TableHead className="text-center font-bold">Qty</TableHead>
-            <TableHead className="text-right">Stock</TableHead>
-            <TableHead>Unit</TableHead>
-            <TableHead className="text-right">Valuation</TableHead>
-            <TableHead className="text-center">Added Date</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.map((m) => {
-            const d = daysToExpiry(m.expiry);
-            const tone = expiryTone(m.expiry);
-            const val = calculateMedicineValuation(m);
-            const pInfo = parsePackInfo(m);
-            const addedDate = m.created_at ? new Date(m.created_at).toLocaleDateString("en-IN") : "—";
-
-            return (
-              <TableRow key={m.id} className="hover:bg-muted/30">
-                <TableCell className="font-mono text-xs text-muted-foreground">{m.code ?? m.id}</TableCell>
-                <TableCell>
-                  <div className="font-medium text-sm">{m.name}</div>
-                  {m.generic && <div className="text-xs text-muted-foreground line-clamp-1">{m.generic}</div>}
-                </TableCell>
-                <TableCell className="text-center whitespace-nowrap">
-                  {(m.rack || (m.box_no && m.box_no !== "Branded" && m.box_no !== "Generic")) ? (
-                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold px-2 py-0.5 rounded border bg-muted/30">
-                      {formatStorageLocation(m, undefined, storageRules)}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-muted-foreground italic">Unassigned</span>
+          return (
+            <ExpandableMobileCard
+              key={m.id}
+              title={m.name}
+              subtitle={`${m.company || "—"} · Batch: ${m.batch || "—"}`}
+              badge={
+                <span
+                  className={cn(
+                    "inline-flex items-center px-2 py-0.5 rounded-full font-bold text-[10px] text-white",
+                    val.stockUnits <= 0 ? "bg-rose-600" : val.stockUnits < 20 ? "bg-amber-600" : "bg-emerald-600",
                   )}
-                </TableCell>
-                {/* <TableCell className="text-xs max-w-[140px] truncate" title={m.supplier || ""}>
-                  {m.supplier || <span className="text-muted-foreground">—</span>}
-                </TableCell> */}
-                <TableCell className="text-xs font-semibold uppercase">{m.company || "—"}</TableCell>
-                <TableCell className="text-xs text-muted-foreground">{m.type || "—"}</TableCell>
-                <TableCell className="text-xs font-medium text-foreground">
-                  {m.category || "Branded"}
-                </TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">
-                  {m.hsn?.trim() || "—"}
-                </TableCell>
-                <TableCell className="font-mono text-xs font-semibold">{m.batch}</TableCell>
-                <TableCell className="text-xs whitespace-nowrap">
-                  <span
-                    className={cn(
-                      "font-mono text-xs px-1.5 py-0.5 rounded",
-                      d < 0
-                        ? "text-rose-700 bg-rose-50 dark:bg-rose-950/40 font-semibold"
-                        : d <= 90
-                          ? "text-amber-700 bg-amber-50 dark:bg-amber-950/40 font-medium"
-                          : "text-muted-foreground"
-                    )}
-                  >
-                    {m.expiry || "—"}
-                  </span>
-                </TableCell>
-                <TableCell className="text-xs text-muted-foreground">{m.pack ?? "—"}</TableCell>
-                <TableCell className="text-right tabular-nums text-xs">
-                  {val.packPurchaseRate > 0 ? `₹${val.packPurchaseRate.toFixed(2)}` : "—"}
-                </TableCell>
-                <TableCell className="text-right tabular-nums font-medium text-xs">
-                  ₹{val.packMrp.toFixed(2)}
-                </TableCell>
-
-                {/* Qty Column (Packs + Extra units) */}
-                <TableCell className="text-center font-semibold text-xs tabular-nums text-slate-800">
-                  {(() => {
-                    const packs = val.packSize > 1 ? Math.floor(val.stockUnits / val.packSize) : val.stockUnits;
-                    const extra = val.packSize > 1 ? val.stockUnits % val.packSize : 0;
-                    return extra > 0 ? (
-                      <span>
-                        {packs}<span className="text-[10px] text-emerald-600 font-bold ml-0.5">+{extra}</span>
-                      </span>
-                    ) : (
-                      <span>{packs}</span>
-                    );
-                  })()}
-                </TableCell>
-
-                {/* Separate Stock Column (Numeric Only) */}
-                <TableCell className="text-right">
-                  <span
-                    className={cn(
-                      "inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-full font-bold text-xs tabular-nums text-white shadow-2xs",
-                      val.stockUnits <= 0 ? "bg-rose-600" : val.stockUnits < 20 ? "bg-amber-600" : "bg-emerald-600"
-                    )}
-                  >
-                    {val.stockUnits}
-                  </span>
-                </TableCell>
-
-                {/* Separate Unit Column (medicines.units) */}
-                <TableCell className="text-xs text-foreground font-medium">
-                  {m.units?.trim() || "—"}
-                </TableCell>
-                <TableCell className="text-right tabular-nums font-semibold text-xs">
-                  <div>₹{val.retailValuation.toLocaleString("en-IN")}</div>
-                  {val.purchaseValuation > 0 && (
-                    <div className="text-[10px] text-muted-foreground font-normal">
-                      Cost: ₹{val.purchaseValuation.toLocaleString("en-IN")}
+                >
+                  {val.stockUnits} units
+                </span>
+              }
+              primaryMetric={`₹${val.packMrp.toFixed(2)}`}
+              secondaryMetric={`Val: ₹${val.retailValuation.toLocaleString("en-IN")}`}
+              meta={[
+                {
+                  label: "Expiry",
+                  value: (
+                    <span className={cn("font-mono", d < 0 ? "text-rose-700 font-bold" : d <= 90 ? "text-amber-700 font-semibold" : "")}>
+                      {m.expiry || "—"}
+                    </span>
+                  ),
+                },
+                { label: "Qty (Packs)", value: extra > 0 ? `${packs} + ${extra}` : String(packs) },
+                { label: "Location", value: loc },
+              ]}
+              details={
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">Code / HSN</span>
+                    <span className="font-mono font-medium text-slate-800">{m.code ?? m.id} · {m.hsn?.trim() || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">Type / Unit</span>
+                    <span className="font-medium text-slate-800">{m.type || "—"} · {m.units?.trim() || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">Pack / Cat</span>
+                    <span className="font-medium text-slate-800">{m.pack ?? "—"} · {m.category || "Branded"}</span>
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 uppercase block">P. Rate / Added</span>
+                    <span className="font-medium text-slate-800">
+                      {val.packPurchaseRate > 0 ? `₹${val.packPurchaseRate.toFixed(2)}` : "—"} · {addedDate}
+                    </span>
+                  </div>
+                  {m.generic && (
+                    <div className="col-span-2">
+                      <span className="text-[10px] text-slate-400 uppercase block">Composition</span>
+                      <span className="text-slate-700 break-words">{m.generic}</span>
                     </div>
                   )}
-                </TableCell>
-                <TableCell className="text-center text-xs text-muted-foreground font-mono">
-                  {addedDate}
+                </div>
+              }
+            />
+          );
+        })}
+        {list.length === 0 && (
+          <div className="rounded-lg border border-dashed py-8 px-4 text-center text-muted-foreground">
+            <PackageSearch className="h-8 w-8 mx-auto mb-1.5 text-muted-foreground/50" />
+            <p className="font-medium text-sm">No inventory records match your selected filters</p>
+            <p className="text-xs">Try resetting or broadening your date, MFR, or keyword filters.</p>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Table View (md+) */}
+      <div className="hidden md:block overflow-x-auto rounded-md border">
+        <Table className="min-w-[1250px]">
+          <TableHeader>
+            <TableRow className="bg-muted/50">
+              <TableHead className="w-16">Code</TableHead>
+              <TableHead className="min-w-[200px]">Medicine Name</TableHead>
+              <TableHead className="text-center w-28 whitespace-nowrap">Location</TableHead>
+
+              <TableHead>MFR</TableHead>
+              <TableHead>Type</TableHead>
+              <TableHead>Category</TableHead>
+              <TableHead>HSN</TableHead>
+              <TableHead>Batch</TableHead>
+              <TableHead>Expiry</TableHead>
+              <TableHead>Pack</TableHead>
+              <TableHead className="text-right">P. Rate</TableHead>
+              <TableHead className="text-right">MRP</TableHead>
+              <TableHead className="text-center font-bold">Qty</TableHead>
+              <TableHead className="text-right">Stock</TableHead>
+              <TableHead>Unit</TableHead>
+              <TableHead className="text-right">Valuation</TableHead>
+              <TableHead className="text-center">Added Date</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {list.map((m) => {
+              const d = daysToExpiry(m.expiry);
+              const tone = expiryTone(m.expiry);
+              const val = calculateMedicineValuation(m);
+              const pInfo = parsePackInfo(m);
+              const addedDate = m.created_at ? new Date(m.created_at).toLocaleDateString("en-IN") : "—";
+
+              return (
+                <TableRow key={m.id} className="hover:bg-muted/30">
+                  <TableCell className="font-mono text-xs text-muted-foreground">{m.code ?? m.id}</TableCell>
+                  <TableCell>
+                    <div className="font-medium text-sm">{m.name}</div>
+                    {m.generic && <div className="text-xs text-muted-foreground line-clamp-1">{m.generic}</div>}
+                  </TableCell>
+                  <TableCell className="text-center whitespace-nowrap">
+                    {(m.rack || (m.box_no && m.box_no !== "Branded" && m.box_no !== "Generic")) ? (
+                      <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold px-2 py-0.5 rounded border bg-muted/30">
+                        {formatStorageLocation(m, undefined, storageRules)}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] text-muted-foreground italic">Unassigned</span>
+                    )}
+                  </TableCell>
+                  {/* <TableCell className="text-xs max-w-[140px] truncate" title={m.supplier || ""}>
+                  {m.supplier || <span className="text-muted-foreground">—</span>}
+                </TableCell> */}
+                  <TableCell className="text-xs font-semibold uppercase">{m.company || "—"}</TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{m.type || "—"}</TableCell>
+                  <TableCell className="text-xs font-medium text-foreground">
+                    {m.category || "Branded"}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs text-muted-foreground">
+                    {m.hsn?.trim() || "—"}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs font-semibold">{m.batch}</TableCell>
+                  <TableCell className="text-xs whitespace-nowrap">
+                    <span
+                      className={cn(
+                        "font-mono text-xs px-1.5 py-0.5 rounded",
+                        d < 0
+                          ? "text-rose-700 bg-rose-50 dark:bg-rose-950/40 font-semibold"
+                          : d <= 90
+                            ? "text-amber-700 bg-amber-50 dark:bg-amber-950/40 font-medium"
+                            : "text-muted-foreground"
+                      )}
+                    >
+                      {m.expiry || "—"}
+                    </span>
+                  </TableCell>
+                  <TableCell className="text-xs text-muted-foreground">{m.pack ?? "—"}</TableCell>
+                  <TableCell className="text-right tabular-nums text-xs">
+                    {val.packPurchaseRate > 0 ? `₹${val.packPurchaseRate.toFixed(2)}` : "—"}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums font-medium text-xs">
+                    ₹{val.packMrp.toFixed(2)}
+                  </TableCell>
+
+                  {/* Qty Column (Packs + Extra units) */}
+                  <TableCell className="text-center font-semibold text-xs tabular-nums text-slate-800">
+                    {(() => {
+                      const packs = val.packSize > 1 ? Math.floor(val.stockUnits / val.packSize) : val.stockUnits;
+                      const extra = val.packSize > 1 ? val.stockUnits % val.packSize : 0;
+                      return extra > 0 ? (
+                        <span>
+                          {packs}<span className="text-[10px] text-emerald-600 font-bold ml-0.5">+{extra}</span>
+                        </span>
+                      ) : (
+                        <span>{packs}</span>
+                      );
+                    })()}
+                  </TableCell>
+
+                  {/* Separate Stock Column (Numeric Only) */}
+                  <TableCell className="text-right">
+                    <span
+                      className={cn(
+                        "inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-full font-bold text-xs tabular-nums text-white shadow-2xs",
+                        val.stockUnits <= 0 ? "bg-rose-600" : val.stockUnits < 20 ? "bg-amber-600" : "bg-emerald-600"
+                      )}
+                    >
+                      {val.stockUnits}
+                    </span>
+                  </TableCell>
+
+                  {/* Separate Unit Column (medicines.units) */}
+                  <TableCell className="text-xs text-foreground font-medium">
+                    {m.units?.trim() || "—"}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums font-semibold text-xs">
+                    <div>₹{val.retailValuation.toLocaleString("en-IN")}</div>
+                    {val.purchaseValuation > 0 && (
+                      <div className="text-[10px] text-muted-foreground font-normal">
+                        Cost: ₹{val.purchaseValuation.toLocaleString("en-IN")}
+                      </div>
+                    )}
+                  </TableCell>
+                  <TableCell className="text-center text-xs text-muted-foreground font-mono">
+                    {addedDate}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+            {list.length === 0 && (
+              <TableRow>
+                <TableCell colSpan={15} className="text-center py-10 text-muted-foreground">
+                  <div className="flex flex-col items-center justify-center gap-1.5">
+                    <PackageSearch className="h-8 w-8 text-muted-foreground/50" />
+                    <p className="font-medium text-sm">No inventory records match your selected filters</p>
+                    <p className="text-xs">Try resetting or broadening your date, supplier, MFR, or keyword filters.</p>
+                  </div>
                 </TableCell>
               </TableRow>
-            );
-          })}
-          {list.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={15} className="text-center py-10 text-muted-foreground">
-                <div className="flex flex-col items-center justify-center gap-1.5">
-                  <PackageSearch className="h-8 w-8 text-muted-foreground/50" />
-                  <p className="font-medium text-sm">No inventory records match your selected filters</p>
-                  <p className="text-xs">Try resetting or broadening your date, supplier, MFR, or keyword filters.</p>
-                </div>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </>
   );
 }
 

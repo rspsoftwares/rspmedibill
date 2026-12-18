@@ -31,6 +31,7 @@ import { Route as AppLoansRouteImport } from './routes/_app/loans'
 import { Route as AppMedicineSearchRouteImport } from './routes/_app/medicine-search'
 import { Route as AppMedicinesRouteImport } from './routes/_app/medicines'
 import { Route as AppPaymentsRouteImport } from './routes/_app/payments'
+import { Route as AppPrintingSettingsRouteImport } from './routes/_app/printing-settings'
 import { Route as AppPurchaseRouteImport } from './routes/_app/purchase'
 import { Route as AppPurchaseReturnsRouteImport } from './routes/_app/purchase-returns'
 import { Route as AppQrRouteImport } from './routes/_app/qr'
@@ -42,6 +43,7 @@ import { Route as AppSettingsRouteImport } from './routes/_app/settings'
 import { Route as AppStockAdjustmentsRouteImport } from './routes/_app/stock-adjustments'
 import { Route as AppStockAuditHistoryRouteImport } from './routes/_app/stock-audit-history'
 import { Route as AppSuppliersRouteImport } from './routes/_app/suppliers'
+import { Route as InvoiceTokenRouteImport } from './routes/invoice.$token'
 import { Route as PartnerIndexRouteImport } from './routes/partner/index'
 import { Route as PartnerDashboardRouteImport } from './routes/partner/dashboard'
 import { Route as PartnerEarningsRouteImport } from './routes/partner/earnings'
@@ -187,6 +189,11 @@ const AppPaymentsRoute = AppPaymentsRouteImport.update({
   path: '/payments',
   getParentRoute: () => AppRoute,
 } as any)
+const AppPrintingSettingsRoute = AppPrintingSettingsRouteImport.update({
+  id: '/printing-settings',
+  path: '/printing-settings',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppPurchaseRoute = AppPurchaseRouteImport.update({
   id: '/purchase',
   path: '/purchase',
@@ -241,6 +248,11 @@ const AppSuppliersRoute = AppSuppliersRouteImport.update({
   id: '/suppliers',
   path: '/suppliers',
   getParentRoute: () => AppRoute,
+} as any)
+const InvoiceTokenRoute = InvoiceTokenRouteImport.update({
+  id: '/invoice/$token',
+  path: '/invoice/$token',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const PartnerIndexRoute = PartnerIndexRouteImport.update({
   id: '/',
@@ -444,6 +456,7 @@ export interface FileRoutesByFullPath {
   '/medicine-search': typeof AppMedicineSearchRoute
   '/medicines': typeof AppMedicinesRoute
   '/payments': typeof AppPaymentsRoute
+  '/printing-settings': typeof AppPrintingSettingsRoute
   '/purchase': typeof AppPurchaseRoute
   '/purchase-returns': typeof AppPurchaseReturnsRoute
   '/qr': typeof AppQrRoute
@@ -455,6 +468,7 @@ export interface FileRoutesByFullPath {
   '/stock-adjustments': typeof AppStockAdjustmentsRoute
   '/stock-audit-history': typeof AppStockAuditHistoryRoute
   '/suppliers': typeof AppSuppliersRoute
+  '/invoice/$token': typeof InvoiceTokenRoute
   '/partner/dashboard': typeof PartnerDashboardRoute
   '/partner/earnings': typeof PartnerEarningsRoute
   '/partner/login': typeof PartnerLoginRoute
@@ -510,6 +524,7 @@ export interface FileRoutesByTo {
   '/medicine-search': typeof AppMedicineSearchRoute
   '/medicines': typeof AppMedicinesRoute
   '/payments': typeof AppPaymentsRoute
+  '/printing-settings': typeof AppPrintingSettingsRoute
   '/purchase': typeof AppPurchaseRoute
   '/purchase-returns': typeof AppPurchaseReturnsRoute
   '/qr': typeof AppQrRoute
@@ -521,6 +536,7 @@ export interface FileRoutesByTo {
   '/stock-adjustments': typeof AppStockAdjustmentsRoute
   '/stock-audit-history': typeof AppStockAuditHistoryRoute
   '/suppliers': typeof AppSuppliersRoute
+  '/invoice/$token': typeof InvoiceTokenRoute
   '/partner/dashboard': typeof PartnerDashboardRoute
   '/partner/earnings': typeof PartnerEarningsRoute
   '/partner/login': typeof PartnerLoginRoute
@@ -581,6 +597,7 @@ export interface FileRoutesById {
   '/_app/medicine-search': typeof AppMedicineSearchRoute
   '/_app/medicines': typeof AppMedicinesRoute
   '/_app/payments': typeof AppPaymentsRoute
+  '/_app/printing-settings': typeof AppPrintingSettingsRoute
   '/_app/purchase': typeof AppPurchaseRoute
   '/_app/purchase-returns': typeof AppPurchaseReturnsRoute
   '/_app/qr': typeof AppQrRoute
@@ -592,6 +609,7 @@ export interface FileRoutesById {
   '/_app/stock-adjustments': typeof AppStockAdjustmentsRoute
   '/_app/stock-audit-history': typeof AppStockAuditHistoryRoute
   '/_app/suppliers': typeof AppSuppliersRoute
+  '/invoice/$token': typeof InvoiceTokenRoute
   '/partner/dashboard': typeof PartnerDashboardRoute
   '/partner/earnings': typeof PartnerEarningsRoute
   '/partner/login': typeof PartnerLoginRoute
@@ -653,6 +671,7 @@ export interface FileRouteTypes {
     | '/medicine-search'
     | '/medicines'
     | '/payments'
+    | '/printing-settings'
     | '/purchase'
     | '/purchase-returns'
     | '/qr'
@@ -664,6 +683,7 @@ export interface FileRouteTypes {
     | '/stock-adjustments'
     | '/stock-audit-history'
     | '/suppliers'
+    | '/invoice/$token'
     | '/partner/dashboard'
     | '/partner/earnings'
     | '/partner/login'
@@ -719,6 +739,7 @@ export interface FileRouteTypes {
     | '/medicine-search'
     | '/medicines'
     | '/payments'
+    | '/printing-settings'
     | '/purchase'
     | '/purchase-returns'
     | '/qr'
@@ -730,6 +751,7 @@ export interface FileRouteTypes {
     | '/stock-adjustments'
     | '/stock-audit-history'
     | '/suppliers'
+    | '/invoice/$token'
     | '/partner/dashboard'
     | '/partner/earnings'
     | '/partner/login'
@@ -789,6 +811,7 @@ export interface FileRouteTypes {
     | '/_app/medicine-search'
     | '/_app/medicines'
     | '/_app/payments'
+    | '/_app/printing-settings'
     | '/_app/purchase'
     | '/_app/purchase-returns'
     | '/_app/qr'
@@ -800,6 +823,7 @@ export interface FileRouteTypes {
     | '/_app/stock-adjustments'
     | '/_app/stock-audit-history'
     | '/_app/suppliers'
+    | '/invoice/$token'
     | '/partner/dashboard'
     | '/partner/earnings'
     | '/partner/login'
@@ -844,6 +868,7 @@ export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   LoginRoute: typeof LoginRoute
   MedicineLookupRoute: typeof MedicineLookupRoute
+  InvoiceTokenRoute: typeof InvoiceTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1002,6 +1027,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppPaymentsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/printing-settings': {
+      id: '/_app/printing-settings'
+      path: '/printing-settings'
+      fullPath: '/printing-settings'
+      preLoaderRoute: typeof AppPrintingSettingsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/purchase': {
       id: '/_app/purchase'
       path: '/purchase'
@@ -1078,6 +1110,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/suppliers'
       preLoaderRoute: typeof AppSuppliersRouteImport
       parentRoute: typeof AppRoute
+    }
+    '/invoice/$token': {
+      id: '/invoice/$token'
+      path: '/invoice/$token'
+      fullPath: '/invoice/$token'
+      preLoaderRoute: typeof InvoiceTokenRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/partner/': {
       id: '/partner/'
@@ -1432,6 +1471,7 @@ interface AppRouteChildren {
   AppMedicineSearchRoute: typeof AppMedicineSearchRoute
   AppMedicinesRoute: typeof AppMedicinesRoute
   AppPaymentsRoute: typeof AppPaymentsRoute
+  AppPrintingSettingsRoute: typeof AppPrintingSettingsRoute
   AppPurchaseRoute: typeof AppPurchaseRoute
   AppPurchaseReturnsRoute: typeof AppPurchaseReturnsRoute
   AppQrRoute: typeof AppQrRoute
@@ -1464,6 +1504,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppMedicineSearchRoute: AppMedicineSearchRoute,
   AppMedicinesRoute: AppMedicinesRoute,
   AppPaymentsRoute: AppPaymentsRoute,
+  AppPrintingSettingsRoute: AppPrintingSettingsRoute,
   AppPurchaseRoute: AppPurchaseRoute,
   AppPurchaseReturnsRoute: AppPurchaseReturnsRoute,
   AppQrRoute: AppQrRoute,
@@ -1487,6 +1528,7 @@ const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   LoginRoute: LoginRoute,
   MedicineLookupRoute: MedicineLookupRoute,
+  InvoiceTokenRoute: InvoiceTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

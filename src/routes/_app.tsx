@@ -3,9 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { AppSidebar } from "@/components/app/AppSidebar";
 import { AppHeader } from "@/components/app/AppHeader";
 import { AppTitleBar } from "@/components/app/AppTitleBar";
+import { MobileBottomNav } from "@/components/app/MobileBottomNav";
 import { ChatHelpFab } from "@/components/app/ChatHelpFab";
 import { ScannedMedicineDialog } from "@/components/app/ScannedMedicineDialog";
 import { getUser, getOrRestoreSession } from "@/lib/auth";
+import { bindAutomaticCatalogueSyncListeners, startOrResumeCatalogueSync } from "@/lib/catalogue-sync-triggers";
 import { useFeatures, setActiveTenant, useTenant } from "@/lib/tenant";
 import { actions, reloadStore, type Medicine } from "@/lib/store";
 import { createKeyboardWedgeListener } from "@/lib/barcode-scanner";
@@ -38,7 +40,7 @@ function AppLayout() {
     if (pathname && pathname !== "/live-order") {
       try {
         sessionStorage.setItem("rsp_live_order_return_to", pathname);
-      } catch {}
+      } catch { }
       window.electronAPI?.liveOrder?.hide?.();
     }
   }, [pathname]);
@@ -189,6 +191,19 @@ function AppLayout() {
     };
   }, [isAuthenticated]);
 
+  // Background non-blocking Local Catalogue Auto-Sync (first launch / app launch / online recovery)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const unbind = bindAutomaticCatalogueSyncListeners();
+    const timer = setTimeout(() => {
+      startOrResumeCatalogueSync({ reason: "app_launch" }).catch(() => {});
+    }, 800);
+    return () => {
+      clearTimeout(timer);
+      unbind();
+    };
+  }, [isAuthenticated]);
+
   // Loading splash while checking auth — prevents any flash of protected data
   if (!authChecked || !isAuthenticated) {
     return (
@@ -227,11 +242,12 @@ function AppLayout() {
       {/* 3. Main Workspace: Sidebar on Left, Content on Right */}
       <div className="flex flex-1 min-h-0 w-full overflow-hidden">
         <AppSidebar />
-        <main className="flex-1 overflow-auto min-w-0 bg-[#F4F7FB]">
+        <main className="flex-1 overflow-y-auto overflow-x-clip min-w-0 bg-[#F4F7FB] pb-20 lg:pb-0">
           <Outlet />
         </main>
       </div>
 
+      <MobileBottomNav />
       {features.helpAssistant && <ChatHelpFab />}
 
       <ScannedMedicineDialog
@@ -242,7 +258,7 @@ function AppLayout() {
         onAddToBill={(med) => {
           try {
             sessionStorage.setItem("rsp_pending_bill_medicine_id", med.id);
-          } catch {}
+          } catch { }
           setGlobalScanOpen(false);
           navigate({ to: "/" });
         }}

@@ -21,6 +21,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 
+import { cn } from "@/lib/utils";
 import type { ElectronAPI } from "@/types/electron";
 
 declare global {
@@ -79,7 +80,7 @@ export function AppTitleBar() {
     if (pathname && pathname !== "/live-order") {
       try {
         sessionStorage.setItem("rsp_live_order_return_to", pathname);
-      } catch {}
+      } catch { }
     }
     navigate({ to: "/live-order" });
   };
@@ -94,7 +95,10 @@ export function AppTitleBar() {
   return (
     <>
       <header
-        className="h-8.5 w-full bg-[#003B6F] text-white flex items-center justify-between select-none px-2 text-xs z-50 shrink-0 border-b border-[#002B52]"
+        className={cn(
+          "h-8.5 w-full bg-[#003B6F] text-white items-center justify-between select-none px-2 text-xs z-50 shrink-0 border-b border-[#002B52]",
+          isElectron ? "flex" : "hidden lg:flex",
+        )}
         style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
         onDoubleClick={handleDoubleClick}
       >

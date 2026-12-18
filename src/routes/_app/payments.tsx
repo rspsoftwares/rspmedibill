@@ -17,6 +17,7 @@ import {
 import { actions, useStore } from "@/lib/store";
 import { useTenant } from "@/lib/tenant";
 import { parsePaymentAmounts } from "@/lib/payment-utils";
+import { ExpandableMobileCard, ResponsiveFilterBar } from "@/components/app/ResponsiveUI";
 
 export const Route = createFileRoute("/_app/payments")({
   head: () => ({
@@ -119,8 +120,8 @@ function PaymentsPage() {
   const [customTo, setCustomTo] = useState<string>(() => new Date().toISOString().slice(0, 10));
 
   useEffect(() => {
-    actions.syncSales().catch(() => {});
-    actions.syncSalesReturns().catch(() => {});
+    actions.syncSales().catch(() => { });
+    actions.syncSalesReturns().catch(() => { });
   }, []);
 
   // Consolidate payment records with strict tenant isolation and no double counting
@@ -297,149 +298,213 @@ function PaymentsPage() {
   }, [allRecords, period, customFrom, customTo]);
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-          <Wallet className="h-6 w-6 text-primary" /> Payments
+        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+          <Wallet className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Payments
         </h1>
-        <p className="text-sm text-muted-foreground">
+        <p className="text-xs sm:text-sm text-muted-foreground">
           Track received payments, collections, and credit records across all transactions.
         </p>
       </div>
 
       {/* Summary Cards */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Net Collections</div>
-          <div className="text-2xl font-semibold text-primary tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Net Collections</div>
+          <div className="text-xl sm:text-2xl font-semibold text-primary tabular-nums">
             ₹{stats.netCollections.toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-muted-foreground mt-1">
+          <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-1">
             Cash + Online Net
           </div>
         </Card>
 
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Cash (Net)</div>
-          <div className="text-2xl font-semibold text-emerald-600 tabular-nums">
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Cash (Net)</div>
+          <div className="text-xl sm:text-2xl font-semibold text-emerald-600 tabular-nums">
             ₹{stats.netCash.toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-muted-foreground mt-1">
+          <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-1">
             Gross: ₹{stats.grossCash.toLocaleString("en-IN")}
           </div>
         </Card>
 
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Online / UPI (Net)</div>
-          <div className="text-2xl font-semibold text-blue-600 tabular-nums">
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Online / UPI (Net)</div>
+          <div className="text-xl sm:text-2xl font-semibold text-blue-600 tabular-nums">
             ₹{stats.netOnline.toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-muted-foreground mt-1">
+          <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-1">
             Gross: ₹{stats.grossOnline.toLocaleString("en-IN")}
           </div>
         </Card>
 
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Sales Returns / Refunds</div>
-          <div className="text-2xl font-semibold text-rose-600 tabular-nums">
+        <Card className="p-3 sm:p-4">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Sales Returns / Refunds</div>
+          <div className="text-xl sm:text-2xl font-semibold text-rose-600 tabular-nums">
             ₹{stats.totalRefunds.toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-muted-foreground mt-1">
+          <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-1">
             Refunds paid to customers
           </div>
         </Card>
 
-        <Card className="p-4">
-          <div className="text-xs text-muted-foreground">Credit / Loan Given</div>
-          <div className="text-2xl font-semibold text-amber-600 tabular-nums">
+        <Card className="p-3 sm:p-4 col-span-2 sm:col-span-1">
+          <div className="text-[11px] sm:text-xs text-muted-foreground">Credit / Loan Given</div>
+          <div className="text-xl sm:text-2xl font-semibold text-amber-600 tabular-nums">
             ₹{stats.credit.toLocaleString("en-IN")}
           </div>
-          <div className="text-[11px] text-muted-foreground mt-1">
+          <div className="text-[10px] sm:text-[11px] text-muted-foreground mt-1">
             Outstanding receivables
           </div>
         </Card>
       </div>
 
-      <Card className="p-4 space-y-3">
+      <Card className="p-3 sm:p-4 space-y-3">
         {/* Search & Filter Toolbar */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[260px]">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              className="pl-9 h-9 text-sm"
-              placeholder="Search Invoice No, Return No, Customer, Phone…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
+        <ResponsiveFilterBar
+          activeFilterCount={(period !== "all" ? 1 : 0) + (methodFilter !== "all" ? 1 : 0)}
+          search={
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                className="pl-9 h-9 text-sm"
+                placeholder="Search Invoice No, Return No, Customer, Phone…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          }
+          filters={
+            <>
+              <Select value={period} onValueChange={(v) => setPeriod(v as DatePeriod)}>
+                <SelectTrigger className="w-full sm:w-36 h-9 text-xs bg-white">
+                  <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                  <SelectValue placeholder="Date Range" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Time</SelectItem>
+                  <SelectItem value="today">Today</SelectItem>
+                  <SelectItem value="yesterday">Yesterday</SelectItem>
+                  <SelectItem value="week">This Week</SelectItem>
+                  <SelectItem value="month">This Month</SelectItem>
+                  <SelectItem value="custom">Custom Date Range</SelectItem>
+                </SelectContent>
+              </Select>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <Select value={period} onValueChange={(v) => setPeriod(v as DatePeriod)}>
-              <SelectTrigger className="w-36 h-9 text-xs">
-                <Calendar className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                <SelectValue placeholder="Date Range" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Time</SelectItem>
-                <SelectItem value="today">Today</SelectItem>
-                <SelectItem value="yesterday">Yesterday</SelectItem>
-                <SelectItem value="week">This Week</SelectItem>
-                <SelectItem value="month">This Month</SelectItem>
-                <SelectItem value="custom">Custom Date Range</SelectItem>
-              </SelectContent>
-            </Select>
+              {period === "custom" && (
+                <div className="grid grid-cols-2 sm:flex items-center gap-1.5 w-full sm:w-auto">
+                  <Input
+                    type="date"
+                    className="h-9 text-xs w-full sm:w-36 bg-white"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                  />
+                  <Input
+                    type="date"
+                    className="h-9 text-xs w-full sm:w-36 bg-white"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                  />
+                </div>
+              )}
 
-            {period === "custom" && (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="date"
-                  className="h-9 text-xs w-36"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                />
-                <span className="text-xs text-muted-foreground">to</span>
-                <Input
-                  type="date"
-                  className="h-9 text-xs w-36"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                />
-              </div>
-            )}
+              <Select value={methodFilter} onValueChange={(v) => setMethodFilter(v as MethodFilter)}>
+                <SelectTrigger className="w-full sm:w-44 h-9 text-xs bg-white">
+                  <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
+                  <SelectValue placeholder="Method" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Transactions</SelectItem>
+                  <SelectItem value="cash">Cash Collections</SelectItem>
+                  <SelectItem value="online">Online / UPI Collections</SelectItem>
+                  <SelectItem value="credit">Credit / Loan</SelectItem>
+                  <SelectItem value="returns">Sales Returns / Refunds</SelectItem>
+                </SelectContent>
+              </Select>
 
-            <Select value={methodFilter} onValueChange={(v) => setMethodFilter(v as MethodFilter)}>
-              <SelectTrigger className="w-44 h-9 text-xs">
-                <Filter className="h-3.5 w-3.5 mr-1 text-muted-foreground" />
-                <SelectValue placeholder="Method" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Transactions</SelectItem>
-                <SelectItem value="cash">Cash Collections</SelectItem>
-                <SelectItem value="online">Online / UPI Collections</SelectItem>
-                <SelectItem value="credit">Credit / Loan</SelectItem>
-                <SelectItem value="returns">Sales Returns / Refunds</SelectItem>
-              </SelectContent>
-            </Select>
+              {(query || period !== "all" || methodFilter !== "all") && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-9 text-xs"
+                  onClick={() => {
+                    setQuery("");
+                    setPeriod("all");
+                    setMethodFilter("all");
+                  }}
+                >
+                  Reset
+                </Button>
+              )}
+            </>
+          }
+        />
 
-            {(query || period !== "all" || methodFilter !== "all") && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-9 text-xs"
-                onClick={() => {
-                  setQuery("");
-                  setPeriod("all");
-                  setMethodFilter("all");
-                }}
-              >
-                Reset
-              </Button>
-            )}
-          </div>
+        {/* Mobile Expandable Cards (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {filtered.map((rec) => {
+            const isReturn = rec.sourceType === "sales_return";
+            const dateStr = new Date(rec.date).toLocaleString("en-IN", {
+              day: "2-digit",
+              month: "short",
+              hour: "2-digit",
+              minute: "2-digit",
+            });
+            const methodLabel = isReturn
+              ? `REFUND (${rec.refundMethod || "CASH"})`
+              : rec.method === "cash"
+                ? "CASH"
+                : rec.method === "online"
+                  ? "ONLINE / UPI"
+                  : "CREDIT / LOAN";
+            return (
+              <ExpandableMobileCard
+                key={rec.id}
+                title={rec.customerName}
+                subtitle={isReturn ? `Return: ${rec.returnNo}` : rec.invoiceNo || rec.id}
+                badge={
+                  <Badge variant="outline" className={isReturn ? "bg-rose-50 text-rose-700 border-rose-200 text-[10px]" : "text-[10px]"}>
+                    {methodLabel}
+                  </Badge>
+                }
+                primaryMetric={
+                  <span className={isReturn ? "text-rose-600" : ""}>
+                    {isReturn ? "-" : ""}₹{rec.amount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                }
+                secondaryMetric={dateStr}
+                meta={[
+                  { label: "Category", value: isReturn ? "Sales Return" : rec.sourceType === "sale" ? "Sale Invoice" : "Loan Repayment" },
+                  { label: "Phone", value: rec.customerPhone || "—" },
+                ]}
+                details={
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {isReturn && rec.invoiceNo && (
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Original Invoice</span>
+                        <span className="font-mono font-medium text-slate-800">{rec.invoiceNo}</span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="text-[10px] text-slate-400 uppercase block">Status / Notes</span>
+                      <span className="text-slate-700">{rec.notes || (isReturn ? "Return refunded" : "—")}</span>
+                    </div>
+                  </div>
+                }
+              />
+            );
+          })}
+          {filtered.length === 0 && (
+            <div className="rounded-lg border border-dashed py-10 text-center text-xs text-muted-foreground">
+              No transactions found for the selected filter.
+            </div>
+          )}
         </div>
 
-        {/* Payments Table */}
-        <div className="overflow-x-auto">
+        {/* Payments Table (Desktop md+) */}
+        <div className="hidden md:block overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow>

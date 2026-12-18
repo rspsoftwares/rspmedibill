@@ -162,30 +162,42 @@ export function MedicineDataEntryView() {
     loadSettings();
   }, [tenantId]);
 
-  // Debounced Search strictly by brand_name
+  // Debounced Search strictly by brand_name (280ms + AbortController cancellation)
   useEffect(() => {
-    if (!searchTerm.trim()) {
+    const clean = searchTerm.trim();
+    if (!clean) {
       setSuggestions([]);
       setShowDropdown(false);
       setHighlightedIndex(-1);
+      setIsSearching(false);
       return;
     }
 
+    const controller = new AbortController();
+    setIsSearching(true);
+
     const timer = setTimeout(async () => {
-      setIsSearching(true);
       try {
-        const results = await searchCatalogueByBrandName(searchTerm, 15);
+        const results = await searchCatalogueByBrandName(clean, 20, controller.signal);
+        if (controller.signal.aborted) return;
         setSuggestions(results);
         setShowDropdown(true);
         setHighlightedIndex(-1);
-      } catch (err) {
-        console.error("Brand name search error:", err);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Brand name search error:", err);
+        }
       } finally {
-        setIsSearching(false);
+        if (!controller.signal.aborted) {
+          setIsSearching(false);
+        }
       }
-    }, 200);
+    }, 280);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [searchTerm]);
 
   // Click outside to dismiss suggestions dropdown

@@ -20,11 +20,16 @@ import {
   Boxes,
 } from "lucide-react";
 import {
-  searchCatalogueMedicines,
   fetchMedicineVariants,
   type CatalogueMedicine,
 } from "@/lib/catalogue-supabase";
+import {
+  DEFAULT_SEARCH_LIMIT,
+  SEARCH_DEBOUNCE_MS,
+  searchCataloguePaginated,
+} from "@/lib/catalogue-search-engine";
 import { getUser } from "@/lib/auth";
+import { CatalogueSyncStatusCard } from "@/components/catalogue/CatalogueSyncStatusCard";
 import { toast } from "sonner";
 
 interface MedicineSearchEngineProps {
@@ -38,6 +43,10 @@ export function MedicineSearchEngine({
 }: MedicineSearchEngineProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [suggestions, setSuggestions] = useState<CatalogueMedicine[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [offset, setOffset] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [searchMeta, setSearchMeta] = useState<{ elapsedMs: number; fromCache: boolean } | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [showDropdown, setShowDropdown] = useState(false);
 
@@ -47,31 +56,99 @@ export function MedicineSearchEngine({
   const [loadingVariants, setLoadingVariants] = useState(false);
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchSeqRef = useRef(0);
+  const abortCtrlRef = useRef<AbortController | null>(null);
+  const suppressNextFetchRef = useRef(false);
   const currentUser = getUser();
 
-  // Debounced Search Suggestions
+  // Debounced Server-Side Search Suggestions (300ms + AbortController cancellation + max 20 initial hits)
   useEffect(() => {
-    if (!searchTerm.trim()) {
+    const clean = searchTerm.trim();
+    if (!clean) {
+      abortCtrlRef.current?.abort();
       setSuggestions([]);
+      setHasMore(false);
+      setOffset(0);
+      setSearchMeta(null);
       setShowDropdown(false);
+      setIsSearching(false);
       return;
     }
 
-    const timer = setTimeout(async () => {
-      setIsSearching(true);
-      try {
-        const results = await searchCatalogueMedicines(searchTerm, 12);
-        setSuggestions(results);
-        setShowDropdown(true);
-      } catch (err) {
-        console.error("Search suggestions error:", err);
-      } finally {
-        setIsSearching(false);
-      }
-    }, 250);
+    if (suppressNextFetchRef.current) {
+      suppressNextFetchRef.current = false;
+      return;
+    }
 
-    return () => clearTimeout(timer);
+    const requestSeq = ++searchSeqRef.current;
+    abortCtrlRef.current?.abort();
+    const controller = new AbortController();
+    abortCtrlRef.current = controller;
+    setIsSearching(true);
+
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchCataloguePaginated({
+          query: clean,
+          limit: DEFAULT_SEARCH_LIMIT,
+          offset: 0,
+          signal: controller.signal,
+        });
+        if (searchSeqRef.current !== requestSeq || controller.signal.aborted) return;
+        setSuggestions(res.items);
+        setHasMore(res.hasMore);
+        setOffset(res.items.length);
+        setSearchMeta({ elapsedMs: res.elapsedMs, fromCache: res.fromCache });
+        setShowDropdown(true);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.error("Search suggestions error:", err);
+        }
+      } finally {
+        if (searchSeqRef.current === requestSeq) {
+          setIsSearching(false);
+        }
+      }
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [searchTerm]);
+
+  const handleLoadMoreSuggestions = async () => {
+    const clean = searchTerm.trim();
+    if (!clean || loadingMore || !hasMore) return;
+
+    const requestSeq = searchSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await searchCataloguePaginated({
+        query: clean,
+        limit: DEFAULT_SEARCH_LIMIT,
+        offset,
+      });
+      if (searchSeqRef.current !== requestSeq) return;
+      setSuggestions((prev) => {
+        const seen = new Set(prev.map((p) => p.medicine_id));
+        const merged = [...prev];
+        for (const item of res.items) {
+          if (!seen.has(item.medicine_id)) {
+            seen.add(item.medicine_id);
+            merged.push(item);
+          }
+        }
+        return merged;
+      });
+      setHasMore(res.hasMore);
+      setOffset((prev) => prev + res.items.length);
+    } catch (err) {
+      console.error("Load more suggestions error:", err);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   // Click outside to close suggestion dropdown
   useEffect(() => {
@@ -89,6 +166,8 @@ export function MedicineSearchEngine({
 
   // Handle selecting a medicine from suggestions
   const handleSelectMedicine = async (med: CatalogueMedicine) => {
+    suppressNextFetchRef.current = true;
+    abortCtrlRef.current?.abort();
     setSelectedMedicine(med);
     setShowDropdown(false);
     setSearchTerm(med.brand_name);
@@ -107,10 +186,14 @@ export function MedicineSearchEngine({
   };
 
   const handleClear = () => {
+    abortCtrlRef.current?.abort();
     setSearchTerm("");
     setSelectedMedicine(null);
     setVariants([]);
     setSuggestions([]);
+    setHasMore(false);
+    setOffset(0);
+    setSearchMeta(null);
     setShowDropdown(false);
   };
 
@@ -129,6 +212,9 @@ export function MedicineSearchEngine({
           Instant pharmaceutical intelligence. Look up medicines by brand name, salt composition, formulation, or manufacturer across the master repository.
         </p>
       </div>
+
+      {/* ── Local Offline Sync Status Banner ─────────────────────────────────── */}
+      <CatalogueSyncStatusCard compact className="max-w-2xl mx-auto" />
 
       {/* ── Large Search Input Box ──────────────────────────────────────────── */}
       <div ref={searchContainerRef} className="relative max-w-2xl mx-auto">
@@ -205,6 +291,26 @@ export function MedicineSearchEngine({
                 </Badge>
               </div>
             ))}
+            {(hasMore || searchMeta) && (
+              <div className="px-3 py-2 bg-slate-50 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <span>
+                  Showing {suggestions.length} result{suggestions.length === 1 ? "" : "s"}
+                  {searchMeta ? ` · ${searchMeta.fromCache ? "Cached" : `${searchMeta.elapsedMs}ms`}` : ""}
+                </span>
+                {hasMore && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={loadingMore}
+                    onClick={handleLoadMoreSuggestions}
+                    className="h-7 px-2.5 text-[11px]"
+                  >
+                    {loadingMore ? "Loading..." : `Load Next ${DEFAULT_SEARCH_LIMIT}`}
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

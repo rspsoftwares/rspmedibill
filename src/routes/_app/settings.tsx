@@ -22,6 +22,8 @@ import {
 } from "@/lib/barcode-settings";
 import { actions, useStore } from "@/lib/store";
 import { printReceipt } from "@/lib/print";
+import { InvoicePrintingSettings } from "@/components/settings/InvoicePrintingSettings";
+import { CatalogueSyncStatusCard } from "@/components/catalogue/CatalogueSyncStatusCard";
 import { useTenant } from "@/lib/tenant";
 import {
   getStoredGDriveUser, getLastBackupInfo, executeTenantDatabaseReset,
@@ -143,12 +145,19 @@ function SettingsPage() {
   };
 
   return (
-    <div className="p-4 lg:p-6 max-w-3xl space-y-5">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-          <Settings2 className="h-6 w-6 text-primary" /> Settings
-        </h1>
-        <p className="text-sm text-muted-foreground">Printer, store info, backups and preferences for {tenant.name}.</p>
+    <div className="p-4 lg:p-6 max-w-7xl space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Settings2 className="h-6 w-6 text-primary" /> Settings
+          </h1>
+          <p className="text-sm text-muted-foreground">Printer, store info, backups and preferences for {tenant.name}.</p>
+        </div>
+        <Link to="/printing-settings">
+          <Button variant="outline" size="sm" className="gap-1.5">
+            <Printer className="h-4 w-4" /> Open Printing Settings
+          </Button>
+        </Link>
       </div>
 
       {/* ── Google Drive & Cloud Backup Overview ── */}
@@ -218,7 +227,10 @@ function SettingsPage() {
         </div>
       </Card> */}
 
-      {/* ── Thermal Printer Settings ── */}
+      {/* ── Invoice & Printing: Templates, Dual Panel, UPI & Download QR ── */}
+      <InvoicePrintingSettings />
+
+      {/* ── Quick Thermal Printer & Legacy Compatibility Settings ── */}
       <Card className="p-5 space-y-4">
         <div className="flex items-center gap-2 font-semibold">
           <Printer className="h-5 w-5" /> Thermal Printer & Store Info
@@ -234,6 +246,10 @@ function SettingsPage() {
                 <SelectItem value="58mm">58mm thermal</SelectItem>
                 <SelectItem value="80mm">80mm thermal</SelectItem>
                 <SelectItem value="A4">A4 paper</SelectItem>
+                <SelectItem value="A4_PORTRAIT">A4 Portrait</SelectItem>
+                <SelectItem value="A4_LANDSCAPE">A4 Landscape (Dual Panel)</SelectItem>
+                <SelectItem value="A5_PORTRAIT">A5 Portrait</SelectItem>
+                <SelectItem value="A5_LANDSCAPE">A5 Landscape</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -438,6 +454,9 @@ function SettingsPage() {
         For USB barcode scanners, no setup is needed — they type into the search box automatically.
         For built-in camera scanning, allow camera permission when prompted.
       </Card>
+
+      {/* ── Local Offline Medicine Catalogue Sync (IndexedDB) ── */}
+      <CatalogueSyncStatusCard />
 
       {/* ── DANGER ZONE: Reset All Data ── */}
       <Card className="p-5 space-y-3 border-destructive/40 bg-destructive/5">

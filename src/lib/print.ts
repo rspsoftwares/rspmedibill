@@ -1,6 +1,57 @@
 import type { Sale, PrinterSettings } from "./store";
 import type { Medicine } from "@/data/medicines";
 import { parsePackInfo } from "./medicine-units";
+import {
+  buildBulkInvoicesDocumentHTML,
+  buildInvoiceDocumentHTML,
+  mergeInvoiceConfig,
+  type InvoiceTemplateConfig,
+} from "./invoice-templates";
+import {
+  createInvoiceShareLink,
+  getCachedShareUrlForSale,
+} from "./invoice-share-supabase";
+import { getActiveTenant } from "./tenant";
+
+function injectPrintToolbar(html: string, autoPrint = false): string {
+  const toolbar = `<div class="no-print" style="position:sticky;top:0;z-index:9999;background:#0f172a;color:#fff;padding:8px 16px;display:flex;align-items:center;justify-content:space-between;font-family:system-ui,sans-serif;font-size:13px;box-shadow:0 2px 8px rgba(0,0,0,0.2);">
+    <span><strong>RSP MediBill</strong> — Print / Save PDF Ready</span>
+    <div style="display:flex;gap:8px;">
+      <button onclick="window.print()" style="background:#0ea5e9;color:#fff;border:none;padding:6px 14px;border-radius:6px;font-weight:600;cursor:pointer;">Print / Save PDF</button>
+      <button onclick="window.close()" style="background:#334155;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer;">Close</button>
+    </div>
+  </div>`;
+  const withBar = html.replace("<body>", `<body>${toolbar}`);
+  if (autoPrint && !withBar.includes("window.print()")) {
+    return withBar.replace("</body>", `<script>window.onload=function(){setTimeout(function(){window.print();},280);}</script></body>`);
+  }
+  return withBar;
+}
+
+export function openPrintHtml(html: string, opts?: { width?: number; height?: number; autoPrint?: boolean; showToolbar?: boolean }) {
+  const finalHtml = opts?.showToolbar ? injectPrintToolbar(html, Boolean(opts?.autoPrint)) : html;
+  const w = window.open("", "_blank", `width=${opts?.width ?? 980},height=${opts?.height ?? 740}`);
+  if (!w) {
+    const iframe = document.createElement("iframe");
+    iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument;
+    if (doc) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(() => {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        setTimeout(() => iframe.remove(), 3000);
+      }, 350);
+    }
+    return;
+  }
+  w.document.open();
+  w.document.write(finalHtml);
+  w.document.close();
+}
 
 function escape(s: string) {
   return String(s || "").replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" }[c]!));
@@ -178,23 +229,53 @@ export function receiptHTML(sale: Sale, p: PrinterSettings): string {
 </body></html>`;
 }
 
-export function printReceipt(sale: Sale, p: PrinterSettings, medicines?: Medicine[]) {
-  if (p.paperSize === "A4" && medicines) {
-    printA4Invoice(sale, p, medicines);
-    return;
+export function printReceipt(
+  sale: Sale,
+  p: PrinterSettings,
+  medicines: Medicine[] = [],
+  options?: {
+    config?: InvoiceTemplateConfig;
+    downloadUrl?: string | null;
+    autoPrint?: boolean;
+    previewOnly?: boolean;
   }
-  const html = receiptHTML(sale, p);
-  const w = window.open("", "_blank", "width=380,height=640");
-  if (!w) {
-    const iframe = document.createElement("iframe");
-    iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
-    document.body.appendChild(iframe);
-    const doc = iframe.contentDocument!;
-    doc.open(); doc.write(html); doc.close();
-    setTimeout(() => { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); setTimeout(() => iframe.remove(), 2000); }, 300);
-    return;
-  }
-  w.document.open(); w.document.write(html); w.document.close();
+) {
+  const tenantId = typeof window !== "undefined" ? getActiveTenant().id : "";
+  const cfg = options?.config ?? mergeInvoiceConfig(p.invoiceConfig, p);
+  const resolvedDownloadUrl =
+    options?.downloadUrl !== undefined
+      ? options.downloadUrl
+      : tenantId
+        ? getCachedShareUrlForSale(tenantId, sale.id)
+        : null;
+
+  const copies = Math.max(1, Math.min(5, Number(p.copies || 1)));
+  const isThermal = cfg.paperSize === "80mm" || cfg.paperSize === "58mm";
+  const isLandscape = cfg.paperSize === "A4_LANDSCAPE" || cfg.paperSize === "A5_LANDSCAPE";
+
+  const entries = Array.from({ length: copies }, () => ({
+    sale,
+    printer: p,
+    medicines,
+    config: cfg,
+    downloadUrl: resolvedDownloadUrl,
+  }));
+
+  const html =
+    copies > 1
+      ? buildBulkInvoicesDocumentHTML(entries, {
+          autoPrintScript: options?.previewOnly ? false : options?.autoPrint ?? true,
+        })
+      : buildInvoiceDocumentHTML(entries[0], {
+          autoPrintScript: options?.previewOnly ? false : options?.autoPrint ?? true,
+        });
+
+  openPrintHtml(html, {
+    width: isThermal ? 420 : isLandscape ? 1150 : 920,
+    height: isThermal ? 680 : 760,
+    showToolbar: true,
+    autoPrint: options?.previewOnly ? false : options?.autoPrint ?? true,
+  });
 }
 
 // ─── A4 GST Invoice ──────────────────────────────────────────────────────────
@@ -620,17 +701,116 @@ export function a4InvoiceHTML(sale: Sale, p: PrinterSettings, medicines: Medicin
 </html>`;
 }
 
-export function printA4Invoice(sale: Sale, p: PrinterSettings, medicines: Medicine[]) {
-  const html = a4InvoiceHTML(sale, p, medicines);
-  const w = window.open("", "_blank", "width=900,height=700");
-  if (!w) {
-    const iframe = document.createElement("iframe");
-    iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
-    document.body.appendChild(iframe);
-    const doc = iframe.contentDocument!;
-    doc.open(); doc.write(html); doc.close();
-    setTimeout(() => { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); setTimeout(() => iframe.remove(), 2500); }, 400);
+export function printA4Invoice(
+  sale: Sale,
+  p: PrinterSettings,
+  medicines: Medicine[],
+  options?: { config?: InvoiceTemplateConfig; downloadUrl?: string | null; previewOnly?: boolean }
+) {
+  const baseCfg = options?.config ?? mergeInvoiceConfig(p.invoiceConfig, p);
+  const a4Cfg: InvoiceTemplateConfig =
+    baseCfg.paperSize === "80mm" || baseCfg.paperSize === "58mm"
+      ? { ...baseCfg, paperSize: baseCfg.templateId === "medical_dual_panel" ? "A4_LANDSCAPE" : "A4_PORTRAIT" }
+      : baseCfg;
+  printReceipt(sale, p, medicines, {
+    config: a4Cfg,
+    downloadUrl: options?.downloadUrl,
+    previewOnly: options?.previewOnly,
+    autoPrint: !options?.previewOnly,
+  });
+}
+
+export function printMultipleInvoices(
+  salesList: Sale[],
+  p: PrinterSettings,
+  medicines: Medicine[],
+  options?: { config?: InvoiceTemplateConfig; previewOnly?: boolean }
+) {
+  if (!salesList.length) return;
+  const tenantId = typeof window !== "undefined" ? getActiveTenant().id : "";
+  const cfg = options?.config ?? mergeInvoiceConfig(p.invoiceConfig, p);
+  const isLandscape = cfg.paperSize === "A4_LANDSCAPE" || cfg.paperSize === "A5_LANDSCAPE";
+
+  const entries = salesList.map((sale) => ({
+    sale,
+    printer: p,
+    medicines,
+    config: cfg,
+    downloadUrl: tenantId ? getCachedShareUrlForSale(tenantId, sale.id) : null,
+  }));
+
+  const html = buildBulkInvoicesDocumentHTML(entries, {
+    autoPrintScript: !options?.previewOnly,
+  });
+
+  openPrintHtml(html, {
+    width: isLandscape ? 1150 : 940,
+    height: 780,
+    showToolbar: true,
+    autoPrint: !options?.previewOnly,
+  });
+}
+
+export async function printInvoiceWithAutoShare(params: {
+  sale: Sale;
+  printer: PrinterSettings;
+  medicines: Medicine[];
+  tenantId: string;
+  config?: InvoiceTemplateConfig;
+  previewOnly?: boolean;
+}) {
+  const { sale, printer, medicines, tenantId, previewOnly } = params;
+  const cfg = params.config ?? mergeInvoiceConfig(printer.invoiceConfig, printer);
+  const isThermal = cfg.paperSize === "80mm" || cfg.paperSize === "58mm";
+  const isLandscape = cfg.paperSize === "A4_LANDSCAPE" || cfg.paperSize === "A5_LANDSCAPE";
+
+  let downloadUrl: string | null = tenantId ? getCachedShareUrlForSale(tenantId, sale.id) : null;
+  const win = window.open(
+    "",
+    "_blank",
+    `width=${isThermal ? 420 : isLandscape ? 1150 : 920},height=${isThermal ? 680 : 760}`
+  );
+
+  if (win) {
+    win.document.open();
+    win.document.write(
+      `<!DOCTYPE html><html><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#334155;">Preparing invoice ${sale.id}…</body></html>`
+    );
+    win.document.close();
+  }
+
+  if (cfg.enableDownloadQr && !downloadUrl && tenantId) {
+    try {
+      const created = await createInvoiceShareLink({
+        tenantId,
+        sale,
+        printer,
+        config: cfg,
+        medicines,
+      });
+      downloadUrl = created.shareUrl;
+    } catch {
+      downloadUrl = null;
+    }
+  }
+
+  const html = buildInvoiceDocumentHTML(
+    { sale, printer, medicines, config: cfg, downloadUrl },
+    { autoPrintScript: !previewOnly }
+  );
+
+  if (win && !win.closed) {
+    const finalHtml = injectPrintToolbar(html, !previewOnly);
+    win.document.open();
+    win.document.write(finalHtml);
+    win.document.close();
     return;
   }
-  w.document.open(); w.document.write(html); w.document.close();
+
+  openPrintHtml(html, {
+    width: isThermal ? 420 : isLandscape ? 1150 : 920,
+    height: isThermal ? 680 : 760,
+    showToolbar: true,
+    autoPrint: !previewOnly,
+  });
 }

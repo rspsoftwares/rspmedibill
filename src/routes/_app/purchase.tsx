@@ -21,6 +21,7 @@ import { actions, useStore, type Medicine, type Purchase, type PurchaseItem } fr
 import { parsePackInfo, parseNumericPack, isValidNumericPackInput } from "@/lib/medicine-units";
 import { calculatePurchaseLine, calculatePurchaseInvoiceTotals, type PurchaseItemInput } from "@/lib/purchase-calc";
 import { getUser } from "@/lib/auth";
+import { ExpandableMobileCard, ResponsiveFilterBar } from "@/components/app/ResponsiveUI";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app/purchase")({
@@ -180,32 +181,32 @@ function PurchasePage() {
     setVerifyRows(
       p.items && p.items.length > 0
         ? p.items.map((it) => {
-            const med =
-              meds.find(
-                (m) =>
-                  m.name.toLowerCase().trim() === it.name.toLowerCase().trim() &&
-                  (!it.batch || (m.batch || "").toLowerCase().trim() === it.batch.toLowerCase().trim())
-              ) ||
-              meds.find(
-                (m) => m.name.toLowerCase().trim() === it.name.toLowerCase().trim()
-              );
-            const pInfo = parsePackInfo(med || it.name);
-            const packSize = (it as any).packSize || pInfo.packSize || 1;
-            return {
-              name: it.name,
-              batch: it.batch || "",
-              qty: it.qty,
-              extraQty: (it as any).extraQty || 0,
-              packSize,
-              pack: med?.pack ?? (it as any).pack ?? undefined,
-              unit: med?.units?.trim() || (it as any).unit || "",
-              type: med?.type?.trim() || (it as any).type || "",
-              rate: it.rate,
-              gst: it.gst ?? 5,
-              mrp: it.mrp ?? (med?.mrp || 0),
-              expiry: it.expiry ?? (med?.expiry || ""),
-            };
-          })
+          const med =
+            meds.find(
+              (m) =>
+                m.name.toLowerCase().trim() === it.name.toLowerCase().trim() &&
+                (!it.batch || (m.batch || "").toLowerCase().trim() === it.batch.toLowerCase().trim())
+            ) ||
+            meds.find(
+              (m) => m.name.toLowerCase().trim() === it.name.toLowerCase().trim()
+            );
+          const pInfo = parsePackInfo(med || it.name);
+          const packSize = (it as any).packSize || pInfo.packSize || 1;
+          return {
+            name: it.name,
+            batch: it.batch || "",
+            qty: it.qty,
+            extraQty: (it as any).extraQty || 0,
+            packSize,
+            pack: med?.pack ?? (it as any).pack ?? undefined,
+            unit: med?.units?.trim() || (it as any).unit || "",
+            type: med?.type?.trim() || (it as any).type || "",
+            rate: it.rate,
+            gst: it.gst ?? 5,
+            mrp: it.mrp ?? (med?.mrp || 0),
+            expiry: it.expiry ?? (med?.expiry || ""),
+          };
+        })
         : [{ ...EMPTY_ROW }]
     );
     setVerifyOpen(true);
@@ -461,93 +462,193 @@ function PurchasePage() {
   };
 
   return (
-    <div className="p-4 lg:p-6 space-y-4">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4">
       {/* Header */}
-      <div className="flex items-end justify-between flex-wrap gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <Truck className="h-6 w-6 text-primary" /> Purchase
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Truck className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Purchase
           </h1>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs sm:text-sm text-muted-foreground">
             Manage incoming purchase drafts, verify supplier invoices, and finalize stock.
           </p>
         </div>
-        <Button onClick={openNewPurchase} className="bg-primary text-primary-foreground font-medium">
+        <Button onClick={openNewPurchase} size="sm" className="h-9 bg-primary text-primary-foreground font-medium w-full sm:w-auto">
           <Plus className="h-4 w-4 mr-1.5" /> New Purchase
         </Button>
       </div>
 
       {/* Search & Filter Toolbar */}
-      <Card className="p-3.5 bg-card/60 border space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
-          {/* Search Query */}
-          <div className="relative">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder="Search Invoice, Supplier, Medicine, Batch…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 h-9 text-xs"
-            />
-          </div>
+      <Card className="p-3 sm:p-3.5 bg-card/60 border space-y-3">
+        <ResponsiveFilterBar
+          activeFilterCount={(supplierFilter !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0) + (dateFilter ? 1 : 0)}
+          search={
+            <div className="relative">
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder="Search Invoice, Supplier, Medicine, Batch…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-9 h-9 text-xs"
+              />
+            </div>
+          }
+          filters={
+            <>
+              <div className="w-full sm:w-44">
+                <Select value={supplierFilter} onValueChange={setSupplierFilter}>
+                  <SelectTrigger className="h-9 text-xs bg-white">
+                    <SelectValue placeholder="All Suppliers" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Suppliers</SelectItem>
+                    {suppliers.map((s) => (
+                      <SelectItem key={s.id} value={s.id || s.name}>
+                        {s.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
 
-          {/* Supplier Filter */}
-          <div>
-            <Select value={supplierFilter} onValueChange={setSupplierFilter}>
-              <SelectTrigger className="h-9 text-xs">
-                <SelectValue placeholder="All Suppliers" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Suppliers</SelectItem>
-                {suppliers.map((s) => (
-                  <SelectItem key={s.id} value={s.id || s.name}>
-                    {s.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+              <div className="w-full sm:w-40">
+                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                  <SelectTrigger className="h-9 text-xs bg-white">
+                    <SelectValue placeholder="All Statuses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Statuses</SelectItem>
+                    <SelectItem value="PENDING">Pending Verification</SelectItem>
+                    <SelectItem value="RECEIVED">Received / Final</SelectItem>
+                    <SelectItem value="RETURNED">Returned</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
 
-          {/* Status Filter */}
-          <div>
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="h-9 text-xs">
-                <SelectValue placeholder="All Statuses" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Statuses</SelectItem>
-                <SelectItem value="PENDING">Pending Verification</SelectItem>
-                <SelectItem value="RECEIVED">Received / Final</SelectItem>
-                <SelectItem value="RETURNED">Returned</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {/* Date Filter */}
-          <div className="flex items-center gap-1.5">
-            <Input
-              type="date"
-              value={dateFilter}
-              onChange={(e) => setDateFilter(e.target.value)}
-              className="h-9 text-xs"
-              placeholder="Filter by Date"
-            />
-            {dateFilter && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setDateFilter("")}
-                className="h-9 px-2 text-xs text-muted-foreground"
-              >
-                Clear
-              </Button>
-            )}
-          </div>
-        </div>
+              <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                <Input
+                  type="date"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value)}
+                  className="h-9 text-xs bg-white flex-1 sm:w-36"
+                  placeholder="Filter by Date"
+                />
+                {dateFilter && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setDateFilter("")}
+                    className="h-9 px-2 text-xs text-muted-foreground"
+                  >
+                    Clear
+                  </Button>
+                )}
+              </div>
+            </>
+          }
+        />
       </Card>
 
-      {/* Purchases Data Table */}
-      <Card className="overflow-hidden">
+      {/* Mobile Expandable Card View (< md) */}
+      <div className="md:hidden space-y-2.5">
+        {filteredPurchases.map((p) => {
+          const status = p.status || "RECEIVED";
+          const itemCount = p.items ? p.items.length : 0;
+          return (
+            <ExpandableMobileCard
+              key={p.id}
+              title={p.supplier || "—"}
+              subtitle={`Inv: ${p.invoiceNo || "—"} · ${p.date || "—"}`}
+              badge={
+                status === "PENDING" ? (
+                  <Badge className="bg-amber-500/15 text-amber-600 border-amber-500/30 font-medium text-[10px]">Pending</Badge>
+                ) : status === "RECEIVED" ? (
+                  <Badge className="bg-emerald-500/15 text-emerald-600 border-emerald-500/30 font-medium text-[10px]">Received</Badge>
+                ) : (
+                  <Badge className="bg-purple-500/15 text-purple-600 border-purple-500/30 font-medium text-[10px]">Returned</Badge>
+                )
+              }
+              primaryMetric={`₹${p.total.toLocaleString("en-IN")}`}
+              secondaryMetric={`${itemCount} items`}
+              actions={
+                status === "PENDING" ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px] border-amber-500/40 text-amber-700"
+                      onClick={() => openVerifyPurchase(p)}
+                    >
+                      Verify
+                    </Button>
+                    <Button
+                      size="sm"
+                      className="h-7 px-2 text-[11px] bg-emerald-600 hover:bg-emerald-700 text-white"
+                      onClick={() => {
+                        setPurchaseToConfirm(p);
+                        setConfirmOpen(true);
+                      }}
+                    >
+                      Confirm
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7 text-destructive"
+                      onClick={() => {
+                        setPurchaseToDelete(p);
+                        setDeleteOpen(true);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px] gap-1"
+                      onClick={() => openVerifyPurchase(p)}
+                    >
+                      <Pencil className="h-3 w-3" /> Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2 text-[11px] gap-1"
+                      onClick={() => openViewPurchase(p)}
+                    >
+                      <Eye className="h-3 w-3" /> View
+                    </Button>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-7 w-7 text-destructive"
+                      onClick={() => {
+                        setPurchaseToDelete(p);
+                        setDeleteOpen(true);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </>
+                )
+              }
+            />
+          );
+        })}
+        {filteredPurchases.length === 0 && (
+          <Card className="p-8 text-center text-xs text-muted-foreground">
+            {purchases.length === 0
+              ? 'No purchases recorded yet. Add medicines or click "New Purchase" above.'
+              : "No purchases match the selected search/filter criteria."}
+          </Card>
+        )}
+      </div>
+
+      {/* Purchases Data Table (Desktop md+) */}
+      <Card className="hidden md:block overflow-hidden">
         <div className="overflow-x-auto">
           <Table>
             <TableHeader>

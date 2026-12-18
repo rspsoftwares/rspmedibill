@@ -15,6 +15,7 @@ import {
   Plus, Trash2, Truck, Pencil, Search, Package, Receipt, Sparkles, Building2, Phone, Mail, MapPin,
 } from "lucide-react";
 import { actions, useStore, type Supplier, type Medicine, type Purchase } from "@/lib/store";
+import { ExpandableMobileCard } from "@/components/app/ResponsiveUI";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_app/suppliers")({
@@ -217,18 +218,18 @@ function SuppliersPage() {
   };
 
   return (
-    <div className="p-4 lg:p-6 space-y-5">
+    <div className="p-3 sm:p-4 lg:p-6 space-y-4 sm:space-y-5">
       {/* ── Page Header ── */}
-      <div className="flex items-center justify-between flex-wrap gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <Truck className="h-6 w-6 text-primary" /> Suppliers Directory
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <Truck className="h-5 w-5 sm:h-6 sm:w-6 text-primary" /> Suppliers Directory
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Auto-detected from Photo bill scans, Excel imports, and purchase entries. Edit supplier contact and GST details here.
+          <p className="text-xs sm:text-sm text-muted-foreground mt-0.5">
+            Auto-detected from Photo bill scans, Excel imports, and purchase entries.
           </p>
         </div>
-        <Button onClick={openAdd} className="gap-1.5 shadow-sm">
+        <Button onClick={openAdd} size="sm" className="h-9 gap-1.5 shadow-sm w-full sm:w-auto">
           <Plus className="h-4 w-4" /> Add Supplier
         </Button>
       </div>
@@ -267,9 +268,9 @@ function SuppliersPage() {
       </div>
 
       {/* ── Search & Filter Controls ── */}
-      <Card className="p-3.5 border shadow-sm space-y-3">
-        <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="relative flex-1 min-w-[240px]">
+      <Card className="p-3 sm:p-3.5 border shadow-sm space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3">
+          <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               className="pl-9 h-9 text-xs"
@@ -278,13 +279,84 @@ function SuppliersPage() {
               onChange={(e) => setSearchQuery(e.target.value)}
             />
           </div>
-          <div className="text-xs text-muted-foreground">
+          <div className="text-xs text-muted-foreground shrink-0">
             Showing <strong className="text-foreground">{filteredSuppliers.length}</strong> of {suppliers.length} suppliers
           </div>
         </div>
 
-        {/* ── Suppliers Table ── */}
-        <div className="overflow-x-auto border rounded-lg">
+        {/* ── Mobile Expandable Cards (< md) ── */}
+        <div className="md:hidden space-y-2.5">
+          {filteredSuppliers.length === 0 ? (
+            <div className="rounded-lg border border-dashed py-10 px-4 text-center text-xs text-muted-foreground">
+              {searchQuery ? "No suppliers match your search." : "No suppliers found. Add one or import medicines."}
+            </div>
+          ) : (
+            filteredSuppliers.map((s) => {
+              const stat = supplierStats.get(s.name.trim().toLowerCase());
+              const medsCount = stat?.medsCount || 0;
+              const purchaseCount = stat?.purchaseCount || 0;
+              return (
+                <ExpandableMobileCard
+                  key={s.id}
+                  title={s.name}
+                  subtitle={s.phone || "No phone provided"}
+                  badge={
+                    s.gstin ? (
+                      <Badge variant="outline" className="font-mono text-[10px] uppercase">
+                        {s.gstin}
+                      </Badge>
+                    ) : undefined
+                  }
+                  meta={[
+                    { label: "Medicines", value: `${medsCount} meds` },
+                    { label: "Bills", value: `${purchaseCount} bills` },
+                  ]}
+                  actions={
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-[11px] gap-1 text-primary"
+                        onClick={() => openEdit(s)}
+                      >
+                        <Pencil className="h-3 w-3" /> Edit
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 px-2.5 text-[11px] gap-1 text-destructive border-rose-200"
+                        onClick={async () => {
+                          if (confirm(`Are you sure you want to delete supplier "${s.name}"?`)) {
+                            const res = await actions.deleteSupplier(s.id);
+                            if (res?.error) toast.error(`Database delete error: ${res.error}`);
+                            else toast.success("Supplier deleted ✓");
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete
+                      </Button>
+                    </>
+                  }
+                  details={
+                    <div className="space-y-1.5">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Email</span>
+                        <span className="text-slate-700 break-all">{s.email || "Not provided"}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block">Address</span>
+                        <span className="text-slate-700 break-words">{s.address || "Not provided"}</span>
+                      </div>
+                    </div>
+                  }
+                />
+              );
+            })
+          )}
+        </div>
+
+        {/* ── Suppliers Table (Desktop md+) ── */}
+        <div className="hidden md:block overflow-x-auto border rounded-lg">
           <Table>
             <TableHeader className="bg-muted/40 text-xs">
               <TableRow>

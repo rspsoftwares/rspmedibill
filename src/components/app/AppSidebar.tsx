@@ -7,7 +7,7 @@ import {
   UserCog, BarChart3, Settings, DatabaseBackup, LogOut, FileSpreadsheet,
   Layers, Percent, ShieldCheck, History, Wallet, RotateCcw, SlidersHorizontal,
   ScanBarcode, QrCode, CreditCard, ClipboardCheck, ChevronDown, ChevronUp, HelpCircle,
-  Search,
+  Search, Printer,
 } from "lucide-react";
 import { useState, useEffect } from "react";
 import { logout, getUser, CAN, type Role } from "@/lib/auth";
@@ -104,6 +104,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { to: "/employees", label: "Employees", icon: UserCog, cap: "employees", feat: "employees" },
       { to: "/help", label: "Help & Guide", icon: HelpCircle, cap: "dashboard", feat: "help" },
       { to: "/settings", label: "Settings", icon: Settings, cap: "settings", feat: "settings" },
+      { to: "/printing-settings", label: "Printing Settings", icon: Printer, cap: "settings", feat: "settings" },
       { to: "/backup", label: "Backup", icon: DatabaseBackup, cap: "backup", feat: "backup" },
     ],
   },

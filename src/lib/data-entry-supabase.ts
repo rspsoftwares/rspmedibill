@@ -11,7 +11,13 @@
 
 import { supabase } from "@/lib/supabase";
 import { ensureShopSupabaseSession } from "@/lib/shop-auth-supabase";
-import { type CatalogueMedicine, getLocalCatalogueCache, searchCatalogueMedicines } from "@/lib/catalogue-supabase";
+import { type CatalogueMedicine, getLocalCatalogueCache } from "@/lib/catalogue-supabase";
+import {
+  CATALOGUE_SEARCH_SELECT,
+  clearCatalogueSearchCache,
+  onCatalogueSearchCacheClear,
+  searchCataloguePaginated,
+} from "@/lib/catalogue-search-engine";
 import { actions, useStore, type AuditEntry } from "@/lib/store";
 import { findMatchingMedicine, resolveExistingMedicineStorageLocation } from "@/lib/medicines-supabase";
 import { parsePackInfo, parseNumericPack, calculateStock } from "@/lib/medicine-units";
@@ -625,52 +631,90 @@ export function rankBrandNameOnlyDSA(
  */
 export async function searchCatalogueByBrandName(
   query: string,
-  limit = 15
+  limit = 20,
+  signal?: AbortSignal
 ): Promise<CatalogueMedicine[]> {
   const clean = query?.trim();
   if (!clean) return [];
 
+  const safeLimit = Math.min(50, Math.max(1, limit));
+  const escaped = clean.replace(/[\\%_]/g, "\\$&");
+
   try {
-    // 1. Direct search strictly against brand_name in Supabase
-    const { data, error } = await supabase
+    // 1. Slim prefix-first indexed lookup on brand_name (B-tree O(log N))
+    let prefixQuery = supabase
       .from("medicine_catalogue")
-      .select("*")
+      .select(CATALOGUE_SEARCH_SELECT)
       .eq("is_deleted", false)
       .eq("is_active", true)
-      .ilike("brand_name", `%${clean}%`)
-      .limit(50);
+      .ilike("brand_name", `${escaped}%`)
+      .limit(safeLimit);
+
+    if (signal && typeof (prefixQuery as any).abortSignal === "function") {
+      prefixQuery = (prefixQuery as any).abortSignal(signal);
+    }
+
+    const { data: prefixRows, error: prefixErr } = await prefixQuery;
+    if (signal?.aborted) return [];
+
+    if (!prefixErr && Array.isArray(prefixRows) && prefixRows.length >= safeLimit) {
+      return rankBrandNameOnlyDSA(prefixRows as unknown as CatalogueMedicine[], clean, safeLimit);
+    }
+
+    // 2. Partial pg_trgm lookup only when prefix hits < safeLimit
+    let partialQuery = supabase
+      .from("medicine_catalogue")
+      .select(CATALOGUE_SEARCH_SELECT)
+      .eq("is_deleted", false)
+      .eq("is_active", true)
+      .ilike("brand_name", `%${escaped}%`)
+      .limit(Math.max(safeLimit * 2, 30));
+
+    if (signal && typeof (partialQuery as any).abortSignal === "function") {
+      partialQuery = (partialQuery as any).abortSignal(signal);
+    }
+
+    const { data, error } = await partialQuery;
+    if (signal?.aborted) return [];
 
     if (!error && data && data.length > 0) {
-      return rankBrandNameOnlyDSA(data as CatalogueMedicine[], clean, limit);
+      return rankBrandNameOnlyDSA(data as unknown as CatalogueMedicine[], clean, safeLimit);
     }
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.name === "AbortError") throw err;
     console.warn("[data-entry] searchCatalogueByBrandName remote query error:", err);
   }
 
-  // 2. Fuzzy / Typo fallback when query is >= 3 chars
+  // 3. Fuzzy / Typo fallback when query is >= 3 chars
   if (clean.length >= 3) {
     try {
-      const prefix = clean.slice(0, 2);
-      const { data: prefixData } = await supabase
+      const prefix = escaped.slice(0, 2);
+      let fuzzQuery = supabase
         .from("medicine_catalogue")
-        .select("*")
+        .select(CATALOGUE_SEARCH_SELECT)
         .eq("is_deleted", false)
         .eq("is_active", true)
         .ilike("brand_name", `${prefix}%`)
-        .limit(100);
+        .limit(60);
+
+      if (signal && typeof (fuzzQuery as any).abortSignal === "function") {
+        fuzzQuery = (fuzzQuery as any).abortSignal(signal);
+      }
+
+      const { data: prefixData } = await fuzzQuery;
+      if (signal?.aborted) return [];
 
       if (prefixData && prefixData.length > 0) {
-        const fuzzyResults = rankBrandNameOnlyDSA(prefixData as CatalogueMedicine[], clean, limit);
+        const fuzzyResults = rankBrandNameOnlyDSA(prefixData as unknown as CatalogueMedicine[], clean, safeLimit);
         if (fuzzyResults.length > 0) return fuzzyResults;
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      if (err?.name === "AbortError") throw err;
     }
   }
 
-  // 3. Local fallback evaluating ONLY brand_name
-  const localCandidates = (await searchCatalogueMedicines("", 200)) || [];
-  return rankBrandNameOnlyDSA(localCandidates, clean, limit);
+  // 4. Local offline fallback ONLY
+  return rankBrandNameOnlyDSA(getLocalCatalogueCache(), clean, safeLimit);
 }
 
 // Alias for existing callers
@@ -683,10 +727,11 @@ export interface SmartCatalogueSearchResult {
   suggestion: string | null;
   bestMatchType: "exact" | "prefix" | "partial" | "fuzzy" | null;
   bestMatchReason: "Exact Match" | "Best Match" | "Did you mean?" | null;
+  hasMore?: boolean;
 }
 
-const SMART_SEARCH_CACHE_TTL_MS = 120_000;
-const SMART_SEARCH_CACHE_MAX_ENTRIES = 60;
+const SMART_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const SMART_SEARCH_CACHE_MAX_ENTRIES = 250;
 const smartSearchCache = new Map<
   string,
   { expiresAt: number; payload: SmartCatalogueSearchResult }
@@ -694,7 +739,12 @@ const smartSearchCache = new Map<
 
 export function clearSmartSearchCache() {
   smartSearchCache.clear();
+  clearCatalogueSearchCache();
 }
+
+onCatalogueSearchCacheClear(() => {
+  smartSearchCache.clear();
+});
 
 /**
  * Resolves actual Catalogue MRP from public.medicine_catalogue.mrp_inr.
@@ -970,124 +1020,77 @@ export function rankCatalogueSmartDSA(
  */
 export async function searchCatalogueSmart(
   query: string,
-  limit = 20
+  limit = 20,
+  offset = 0,
+  signal?: AbortSignal
 ): Promise<SmartCatalogueSearchResult> {
   const clean = query?.trim().slice(0, 100);
   if (!clean) {
-    return { results: [], suggestion: null, bestMatchType: null, bestMatchReason: null };
+    return { results: [], suggestion: null, bestMatchType: null, bestMatchReason: null, hasMore: false };
   }
 
   const safeLimit = Math.min(25, Math.max(1, Number(limit) || 20));
-  const cacheKey = `${clean.toLowerCase()}:${safeLimit}`;
+  const safeOffset = Math.max(0, Number(offset) || 0);
+  const cacheKey = `${clean.toLowerCase()}:${safeLimit}:${safeOffset}`;
   const cached = smartSearchCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.payload;
   }
 
-  const collected: CatalogueMedicine[] = [];
+  const res = await searchCataloguePaginated({
+    query: clean,
+    limit: safeLimit,
+    offset: safeOffset,
+    signal,
+  });
 
-  try {
-    // Stage 1-3 server-side staged PostgreSQL search (exact/prefix -> partial -> pg_trgm %)
-    const { data: rpcData, error: rpcErr } = await supabase.rpc("fn_search_medicine_catalogue", {
-      p_query: clean,
-      p_limit: safeLimit,
-    });
-    if (!rpcErr && Array.isArray(rpcData) && rpcData.length > 0) {
-      collected.push(...(rpcData as CatalogueMedicine[]));
-    }
-  } catch (err) {
-    console.warn("[data-entry] fn_search_medicine_catalogue failed:", err);
+  if (signal?.aborted) {
+    const abortErr = new Error("Aborted");
+    abortErr.name = "AbortError";
+    throw abortErr;
   }
 
-  // Fallback only if RPC returned 0 rows (e.g. offline/local cache or legacy schema)
-  if (collected.length === 0) {
-    try {
-      const direct = await searchCatalogueMedicines(clean, safeLimit);
-      collected.push(...direct);
-    } catch {
-      // ignore
+  const collected: CatalogueMedicine[] = [...res.items];
+
+  // Offline seed fallback ONLY when remote DB was unreachable/unpopulated and offset is 0
+  if (collected.length === 0 && safeOffset === 0 && res.source === "postgrest_slim") {
+    const localCache = getLocalCatalogueCache().filter((m) => !m.is_deleted && m.is_active);
+    if (localCache.length > 0) {
+      collected.push(...localCache);
     }
   }
 
-  if (collected.length === 0 && clean.length >= 3) {
-    const prefixes = Array.from(new Set([clean.slice(0, 4), clean.slice(0, 3)]));
-    for (const prefix of prefixes) {
-      if (prefix.length < 3) continue;
-      try {
-        const { data: rpcPrefix, error: rpcErr } = await supabase.rpc("fn_search_medicine_catalogue", {
-          p_query: prefix,
-          p_limit: safeLimit,
-        });
-        if (!rpcErr && Array.isArray(rpcPrefix) && rpcPrefix.length > 0) {
-          collected.push(...(rpcPrefix as CatalogueMedicine[]));
-          break;
-        }
-      } catch {
-        // continue
-      }
-    }
-  }
-
-  const localCache = getLocalCatalogueCache().filter((m) => !m.is_deleted && m.is_active);
-  if (collected.length === 0 && localCache.length > 0) {
-    collected.push(...localCache);
-  }
-
-  // Ensure mrp_inr is properly hydrated if an older DB RPC omitted the mrp_inr column
+  // Hydrate missing mrp_inr only if an older server RPC omitted it
   const missingMrpIds = Array.from(
     new Set(
       collected
         .filter((item) => item.medicine_id && item.mrp_inr === undefined)
         .map((item) => item.medicine_id)
     )
-  ).slice(0, 50);
+  ).slice(0, 25);
 
   if (missingMrpIds.length > 0) {
-    const mrpMap = new Map<string, number | null>();
     try {
       const { data: rpcMrps, error: rpcMrpErr } = await supabase.rpc(
         "fn_get_catalogue_medicine_mrps",
         { p_medicine_ids: missingMrpIds }
       );
       if (!rpcMrpErr && Array.isArray(rpcMrps)) {
+        const mrpMap = new Map<string, number | null>();
         for (const r of rpcMrps as Array<{ medicine_id?: string; mrp_inr?: number | string | null }>) {
-          if (r?.medicine_id) {
-            mrpMap.set(r.medicine_id, resolveCatalogueMrp(r));
+          if (r?.medicine_id) mrpMap.set(r.medicine_id, resolveCatalogueMrp(r));
+        }
+        for (const item of collected) {
+          if (item.medicine_id && mrpMap.has(item.medicine_id)) {
+            item.mrp_inr = mrpMap.get(item.medicine_id) ?? null;
           }
         }
       }
     } catch {
-      // try direct select below if RPC isn't deployed yet
-    }
-
-    if (mrpMap.size === 0) {
-      try {
-        const { data: directMrps, error: directErr } = await supabase
-          .from("medicine_catalogue")
-          .select("medicine_id, mrp_inr")
-          .in("medicine_id", missingMrpIds);
-        if (!directErr && Array.isArray(directMrps)) {
-          for (const r of directMrps as Array<{ medicine_id?: string; mrp_inr?: number | string | null }>) {
-            if (r?.medicine_id) {
-              mrpMap.set(r.medicine_id, resolveCatalogueMrp(r));
-            }
-          }
-        }
-      } catch {
-        // non-fatal under strict RLS
-      }
-    }
-
-    if (mrpMap.size > 0) {
-      for (const item of collected) {
-        if (item.medicine_id && mrpMap.has(item.medicine_id)) {
-          item.mrp_inr = mrpMap.get(item.medicine_id) ?? null;
-        }
-      }
+      // non-fatal
     }
   }
 
-  // Normalize numeric mrp_inr values returned as JSON strings
   for (const item of collected) {
     if (item.mrp_inr !== undefined && item.mrp_inr !== null) {
       item.mrp_inr = resolveCatalogueMrp(item);
@@ -1095,6 +1098,10 @@ export async function searchCatalogueSmart(
   }
 
   const ranked = rankCatalogueSmartDSA(collected, clean, safeLimit);
+  const payload: SmartCatalogueSearchResult = {
+    ...ranked,
+    hasMore: res.hasMore,
+  };
 
   if (smartSearchCache.size >= SMART_SEARCH_CACHE_MAX_ENTRIES) {
     const oldestKey = smartSearchCache.keys().next().value;
@@ -1102,10 +1109,10 @@ export async function searchCatalogueSmart(
   }
   smartSearchCache.set(cacheKey, {
     expiresAt: Date.now() + SMART_SEARCH_CACHE_TTL_MS,
-    payload: ranked,
+    payload,
   });
 
-  return ranked;
+  return payload;
 }
 
 // ── 4C. Pure Medicine Master Calculation, Validation & Location Helpers ───────
