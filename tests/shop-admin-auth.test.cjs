@@ -1858,7 +1858,7 @@ test("48. Provisioning UI Guard: Provisioning Action Restricted Strictly to Appr
 
   // Verify import of approved tenant scope and client provisioning function
   assert.ok(code.includes("APPROVED_PROVISION_TENANT_IDS"), "ClientsTab must import APPROVED_PROVISION_TENANT_IDS");
-  assert.ok(code.includes("APPROVED_PROVISION_TENANTS"), "ClientsTab must import APPROVED_PROVISION_TENANTS");
+  assert.ok(code.includes("resolveApprovedTenantId"), "ClientsTab must import resolveApprovedTenantId");
   assert.ok(code.includes("sb_provisionShopAdmin"), "ClientsTab must import sb_provisionShopAdmin");
 
   // Verify scope check in handler
@@ -1867,10 +1867,10 @@ test("48. Provisioning UI Guard: Provisioning Action Restricted Strictly to Appr
     "handleOpenProvisionConfirm must reject non-approved tenant IDs"
   );
 
-  // Verify table quick action checks APPROVED_PROVISION_TENANT_IDS
+  // Verify Actions menu still resolves approved tenant ID before provisioning
   assert.ok(
-    code.includes("client.tenant_id && APPROVED_PROVISION_TENANT_IDS.has(client.tenant_id)"),
-    "Table quick action must only render for approved tenant IDs"
+    code.includes("const resolvedTenantId = resolveApprovedTenantId(client);"),
+    "Actions dropdown provision item must enforce resolveApprovedTenantId guard"
   );
 });
 
@@ -1915,46 +1915,35 @@ test("50. Concurrency & Error Handlers: UI Handles 409 Conflict, 503 Lock Unavai
 // CATEGORY 6: 15-FIELD REGISTRATION FORM & DETERMINISTIC EMAIL AUTH VALIDATION
 // ==============================================================================
 
-test("51. Registration Validation: 15 Required Fields, 12+ Character Temp Password & Password Matching", () => {
-  const addModalPath = path.join(__dirname, "../src/components/admin/AddClientModal.tsx");
-  const code = fs.readFileSync(addModalPath, "utf8");
+test("51. Registration Validation: Retailer 4-Step Wizard Fields & Zero Manual Password Inputs", () => {
+  const retailerWizardPath = path.join(__dirname, "../src/components/admin/RetailerRegistrationWizard.tsx");
+  const code = fs.readFileSync(retailerWizardPath, "utf8");
 
-  // 1. Verify 15 field state variables exist
+  // 1. Verify required wizard fields exist
   const expectedFields = [
-    "shopName", "ownerName", "phone", "email", "address",
-    "city", "state", "pincode", "gstNo",
-    "tempPassword", "confirmTempPassword", "partnerId", "planId", "preferredDate", "adminNotes"
+    "shopName", "ownerName", "mobile", "email", "contactPerson",
+    "gstin", "drugLicenseNo", "drugLicenseValidity",
+    "address", "city", "state", "pincode", "googleMapsUrl",
+    "planId", "durationDays", "accountMode", "startDate", "expiryDate",
+    "partnerId", "adminNotes"
   ];
 
   for (const field of expectedFields) {
-    assert.ok(code.includes(field), `AddClientModal must contain field: ${field}`);
+    assert.ok(code.includes(field), `RetailerRegistrationWizard must contain field: ${field}`);
   }
 
-  // 2. Functional password validation simulation
-  function validatePasswords(pass, confirm) {
-    if (!pass || pass.length < 12) {
-      return { valid: false, error: "Temporary password must be at least 12 characters" };
-    }
-    if (pass !== confirm) {
-      return { valid: false, error: "Passwords do not match" };
-    }
-    return { valid: true };
-  }
-
-  assert.strictEqual(validatePasswords("short", "short").valid, false);
-  assert.strictEqual(validatePasswords("short", "short").error, "Temporary password must be at least 12 characters");
-  assert.strictEqual(validatePasswords("SecurePass1234!", "DifferentPass123!").valid, false);
-  assert.strictEqual(validatePasswords("SecurePass1234!", "DifferentPass123!").error, "Passwords do not match");
-  assert.strictEqual(validatePasswords("SecureTempPass2026!#", "SecureTempPass2026!#").valid, true);
+  // 2. Super Admin must NOT enter manual temporary/permanent passwords
+  assert.strictEqual(code.includes("confirmTempPassword"), false, "Must NOT ask Super Admin to enter/confirm manual passwords");
+  assert.ok(code.includes("must_change_password = true"), "Must rely on mandatory first-login setup");
 });
 
 test("52. Deterministic Email Generation: shop.{tenant_id}@internal.rspmedibill.com", () => {
-  const addModalPath = path.join(__dirname, "../src/components/admin/AddClientModal.tsx");
-  const code = fs.readFileSync(addModalPath, "utf8");
+  const retailerWizardPath = path.join(__dirname, "../src/components/admin/RetailerRegistrationWizard.tsx");
+  const code = fs.readFileSync(retailerWizardPath, "utf8");
 
   // Verify internal email template
   assert.ok(
-    code.includes('`shop.${tenantId}@internal.rspmedibill.com`') ||
+    code.includes('`shop.${tenantId.toLowerCase()}@internal.rspmedibill.com`') ||
     code.includes('@internal.rspmedibill.com'),
     "Must generate deterministic email in format shop.{tenant_id}@internal.rspmedibill.com"
   );
@@ -2317,9 +2306,9 @@ test("67. Super Admin Child Route Safety: dashboard.tsx and clients.tsx Do Not M
 // CATEGORY 11: END-TO-END NEW SHOP REGISTRATION, PROVISIONING & SHOP LOGIN
 // ==============================================================================
 
-test("68. AddClientModal Form Validations, Password Matching & Provisioning Error Halting", () => {
-  const addClientModalPath = path.join(__dirname, "../src/components/admin/AddClientModal.tsx");
-  const code = fs.readFileSync(addClientModalPath, "utf8");
+test("68. RetailerRegistrationWizard Form Validations & Provisioning Error Handling", () => {
+  const retailerWizardPath = path.join(__dirname, "../src/components/admin/RetailerRegistrationWizard.tsx");
+  const code = fs.readFileSync(retailerWizardPath, "utf8");
 
   // 1. Phone number validation (10 digits starting with 6-9)
   function validatePhone(phone) {
@@ -2335,35 +2324,19 @@ test("68. AddClientModal Form Validations, Password Matching & Provisioning Erro
 
   // 2. Optional email validation
   function validateEmail(email) {
-    if (!email || !email.trim()) return true; // Optional field
+    if (!email || !email.trim()) return true;
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   }
-  assert.strictEqual(validateEmail(""), true, "Empty email accepted as optional");
+  assert.strictEqual(validateEmail(""), true, "Empty email accepted");
   assert.strictEqual(validateEmail("owner@sunrisemed.com"), true, "Valid email format accepted");
   assert.strictEqual(validateEmail("invalid-email-no-domain"), false, "Malformed email rejected");
 
-  // 3. Temporary password length & match validation
-  function validateTempPassword(pwd, confirm) {
-    if (!pwd || pwd.length < 12) return { valid: false, error: "Password must be at least 12 characters" };
-    if (pwd !== confirm) return { valid: false, error: "Passwords do not match" };
-    return { valid: true };
-  }
-  assert.strictEqual(validateTempPassword("Sunrise2026!#", "Sunrise2026!#").valid, true);
-  assert.strictEqual(validateTempPassword("Short1!", "Short1!").valid, false);
-  assert.strictEqual(validateTempPassword("Sunrise2026!#", "Mismatch12345").valid, false);
-
-  // 4. Verify code halt on provisioning failure in AddClientModal
+  // 3. Verify code handles !provRes.success and server-side provisioning without manual password entry
   assert.ok(code.includes("if (!provRes.success)"), "Must check if (!provRes.success) after sb_provisionShopAdmin");
-  assert.ok(code.includes("setSaving(false);"), "Must reset saving state on failure");
-  assert.ok(code.includes("toast.error("), "Must notify user with error toast on failure");
-
-  // Verify that setCreatedCredentials is NEVER reached if !provRes.success
-  const successCheckIndex = code.indexOf("if (!provRes.success)");
-  const credsSetIndex = code.indexOf("setCreatedCredentials({");
-  assert.ok(successCheckIndex > 0 && credsSetIndex > successCheckIndex, "setCreatedCredentials must only be called after provRes.success check");
-
-  // Verify action: 'register_and_provision' is transmitted
+  assert.ok(code.includes("setSubmitting(false);"), "Must reset submitting state in finally block");
+  assert.ok(code.includes("toast.warning("), "Must notify admin on deferred provisioning warning");
   assert.ok(code.includes('action: "register_and_provision"'), "Must pass action: 'register_and_provision' to provisioning service");
+  assert.strictEqual(code.includes("temporary_password:"), false, "Must let server generate temporary password securely");
 });
 
 test("69. Full 12-Step End-to-End Sequence: New Test Shop (T849201, Sunrise Pharmacy, 9876541230)", async () => {

@@ -1,8 +1,11 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   type PartnerPasswordResetRequest,
+  type ReferralPartner,
+  type Client,
   approvePasswordReset,
   rejectPasswordReset,
+  fetchPasswordResetRequestsDetailed,
 } from "@/lib/admin-partner-supabase";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,17 +37,32 @@ import {
   User,
   Calendar,
   Loader2,
+  Eye,
+  Phone,
+  Building2,
 } from "lucide-react";
 import { toast } from "sonner";
 
+type ResetStatusFilter = "all" | "pending" | "approved" | "rejected" | "completed";
+
 interface PasswordResetsTabProps {
   requests: PartnerPasswordResetRequest[];
+  partners?: ReferralPartner[];
+  clients?: Client[];
   onRefresh: () => void;
 }
 
-export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProps) {
-  const [activeView, setActiveView] = useState<"pending" | "history">("pending");
+export function PasswordResetsTab({
+  requests,
+  partners = [],
+  clients = [],
+  onRefresh,
+}: PasswordResetsTabProps) {
+  const [statusFilter, setStatusFilter] = useState<ResetStatusFilter>("pending");
   const [searchQuery, setSearchQuery] = useState("");
+  const [viewingReq, setViewingReq] = useState<PartnerPasswordResetRequest | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Approval Modal State
   const [approvingReq, setApprovingReq] = useState<PartnerPasswordResetRequest | null>(null);
@@ -65,18 +83,75 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
   const [rejectionReason, setRejectionReason] = useState("");
   const [rejectionLoading, setRejectionLoading] = useState(false);
 
-  // Filter requests
-  const pendingRequests = requests.filter((r) => r.status === "pending");
-  const historyRequests = requests.filter((r) => r.status !== "pending");
+  const partnerMap = useMemo(() => {
+    const map = new Map<string, ReferralPartner>();
+    partners.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [partners]);
 
-  const currentList = activeView === "pending" ? pendingRequests : historyRequests;
-  const filteredList = currentList.filter(
-    (r) =>
-      r.partner_id.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      r.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (r.partner_name && r.partner_name.toLowerCase().includes(searchQuery.toLowerCase())) ||
-      r.id.toLowerCase().includes(searchQuery.toLowerCase())
+  const partnerShopsMap = useMemo(() => {
+    const map = new Map<string, Client[]>();
+    clients.forEach((c) => {
+      if (!c.partner_id) return;
+      const arr = map.get(c.partner_id) || [];
+      arr.push(c);
+      map.set(c.partner_id, arr);
+    });
+    return map;
+  }, [clients]);
+
+  const statusCounts = useMemo(
+    () => ({
+      all: requests.length,
+      pending: requests.filter((r) => r.status === "pending").length,
+      approved: requests.filter((r) => r.status === "approved").length,
+      rejected: requests.filter((r) => r.status === "rejected").length,
+      completed: requests.filter((r) => r.status === "completed").length,
+    }),
+    [requests]
   );
+
+  const filteredList = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return requests.filter((r) => {
+      if (statusFilter !== "all" && r.status !== statusFilter) return false;
+      if (!q) return true;
+      const linkedPartner = partnerMap.get(r.partner_id);
+      const linkedShops = partnerShopsMap.get(r.partner_id) || [];
+      const mobile = (r.phone || linkedPartner?.phone || "").toLowerCase();
+      return (
+        r.id.toLowerCase().includes(q) ||
+        r.partner_id.toLowerCase().includes(q) ||
+        (r.partner_name && r.partner_name.toLowerCase().includes(q)) ||
+        (linkedPartner?.name && linkedPartner.name.toLowerCase().includes(q)) ||
+        r.email.toLowerCase().includes(q) ||
+        mobile.includes(q) ||
+        linkedShops.some(
+          (s) =>
+            s.shop_name.toLowerCase().includes(q) ||
+            s.id.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [requests, statusFilter, searchQuery, partnerMap, partnerShopsMap]);
+
+  const handleRefreshClick = async () => {
+    setRefreshing(true);
+    setLoadError(null);
+    try {
+      const check = await fetchPasswordResetRequestsDetailed();
+      if (check.error) {
+        setLoadError(check.error);
+        toast.error(`Unable to refresh password resets: ${check.error}`);
+      } else {
+        onRefresh();
+      }
+    } catch (err: any) {
+      setLoadError(err?.message || "Failed to load password reset requests.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   // Handle Approve
   const handleConfirmApprove = async () => {
@@ -128,7 +203,7 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0">
       {/* ── Top Header ──────────────────────────────────────────────────────── */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -137,7 +212,7 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
             Password Reset Requests
           </h2>
           <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Review and approve single-use temporary credentials for RSP MediBill referral partners.
+            Review, verify, approve, or reject referral partner reset requests. Existing passwords are never stored or displayed.
           </p>
         </div>
 
@@ -145,52 +220,69 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
           <Button
             variant="outline"
             size="sm"
-            onClick={onRefresh}
+            onClick={handleRefreshClick}
+            disabled={refreshing}
             className="text-xs border-slate-200 hover:bg-slate-50 text-slate-700 h-9 gap-1.5"
           >
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            {refreshing ? "Refreshing..." : "Refresh"}
           </Button>
         </div>
       </div>
 
-      {/* ── Tabs & Search Bar ────────────────────────────────────────────────── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs">
-        <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
-          <button
-            onClick={() => setActiveView("pending")}
-            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeView === "pending"
-                ? "bg-white text-[#1677D2] shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            Pending Requests
-            {pendingRequests.length > 0 && (
-              <Badge className="bg-amber-500 hover:bg-amber-500 text-white text-[10px] h-4.5 px-1.5 font-bold">
-                {pendingRequests.length}
-              </Badge>
-            )}
-          </button>
+      {loadError && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+            <span>Failed to load password reset requests: {loadError}</span>
+          </div>
+          <Button size="sm" variant="outline" onClick={handleRefreshClick} className="h-7 text-[11px] bg-white">
+            Retry
+          </Button>
+        </div>
+      )}
 
-          <button
-            onClick={() => setActiveView("history")}
-            className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
-              activeView === "history"
-                ? "bg-white text-[#1677D2] shadow-2xs"
-                : "text-slate-600 hover:text-slate-900"
-            }`}
-          >
-            <History className="h-3.5 w-3.5" />
-            Reset History
-            <span className="text-[10px] text-slate-400 font-medium">({historyRequests.length})</span>
-          </button>
+      {/* ── Status Filters & Search Bar ────────────────────────────────────────── */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-lg">
+          {(
+            [
+              { key: "all", label: "All", count: statusCounts.all },
+              { key: "pending", label: "Pending", count: statusCounts.pending },
+              { key: "approved", label: "Approved", count: statusCounts.approved },
+              { key: "rejected", label: "Rejected", count: statusCounts.rejected },
+              { key: "completed", label: "Completed", count: statusCounts.completed },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.key}
+              onClick={() => setStatusFilter(f.key)}
+              className={`px-3 py-1.5 rounded-md text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                statusFilter === f.key
+                  ? "bg-white text-[#1677D2] shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <span>{f.label}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+                  statusFilter === f.key
+                    ? f.key === "pending" && f.count > 0
+                      ? "bg-amber-500 text-white"
+                      : "bg-slate-100 text-[#1677D2]"
+                    : "bg-slate-200/70 text-slate-600"
+                }`}
+              >
+                {f.count}
+              </span>
+            </button>
+          ))}
         </div>
 
-        <div className="relative w-full sm:w-72">
+        <div className="relative w-full lg:w-80">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
           <Input
-            placeholder="Search Partner ID, Name, or Email..."
+            placeholder="Search by shop, partner, mobile, or email..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="pl-9 text-xs h-9 border-slate-200 focus-visible:ring-[#1677D2]"
@@ -200,7 +292,7 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
 
       {/* ── Table Container ─────────────────────────────────────────────────── */}
       <Card className="border border-slate-200/90 rounded-2xl shadow-2xs bg-white overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto max-w-full">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[10px]">
@@ -208,7 +300,7 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
                 <th className="p-3.5">Partner</th>
                 <th className="p-3.5">Contact</th>
                 <th className="p-3.5">Requested At</th>
-                <th className="p-3.5">{activeView === "pending" ? "Reason / Notes" : "Status & Details"}</th>
+                <th className="p-3.5">Status &amp; Audit Details</th>
                 <th className="p-3.5 pr-5 text-right">Actions</th>
               </tr>
             </thead>
@@ -218,124 +310,282 @@ export function PasswordResetsTab({ requests, onRefresh }: PasswordResetsTabProp
                   <td colSpan={6} className="p-12 text-center text-slate-400">
                     <KeyRound className="h-8 w-8 mx-auto mb-2 text-slate-300" />
                     <p className="font-semibold text-slate-600">
-                      {activeView === "pending"
-                        ? "No pending password reset requests"
-                        : "No password reset history found"}
+                      {searchQuery
+                        ? `No password reset requests match "${searchQuery}"`
+                        : statusFilter === "all"
+                        ? "No password reset requests recorded"
+                        : `No ${statusFilter} password reset requests`}
                     </p>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      {activeView === "pending"
-                        ? "When partners request password resets, they will appear here for review."
-                        : "Approved and rejected password resets will be archived here."}
+                      When referral partners request a password reset, requests and admin decisions appear here.
                     </p>
                   </td>
                 </tr>
               ) : (
-                filteredList.map((req) => (
-                  <tr key={req.id} className="hover:bg-slate-50/60 transition-colors">
-                    {/* Request ID */}
-                    <td className="p-3.5 pl-5 font-mono text-[11px] font-bold text-slate-800">
-                      {req.id}
-                    </td>
+                filteredList.map((req) => {
+                  const linkedPartner = partnerMap.get(req.partner_id);
+                  const mobileDisplay = req.phone || linkedPartner?.phone;
+                  const statusBadgeCls =
+                    req.status === "pending"
+                      ? "bg-amber-100 text-amber-800 hover:bg-amber-100"
+                      : req.status === "approved"
+                      ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100"
+                      : req.status === "completed"
+                      ? "bg-blue-100 text-blue-800 hover:bg-blue-100"
+                      : "bg-rose-100 text-rose-800 hover:bg-rose-100";
 
-                    {/* Partner */}
-                    <td className="p-3.5">
-                      <div className="font-bold text-slate-900">{req.partner_name || req.partner_id}</div>
-                      <div className="text-[10px] font-mono text-[#1677D2] font-semibold">{req.partner_id}</div>
-                    </td>
+                  return (
+                    <tr key={req.id} className="hover:bg-slate-50/60 transition-colors">
+                      {/* Request ID */}
+                      <td className="p-3.5 pl-5 font-mono text-[11px] font-bold text-slate-800 whitespace-nowrap">
+                        {req.id}
+                      </td>
 
-                    {/* Contact */}
-                    <td className="p-3.5">
-                      <div className="flex items-center gap-1.5 text-slate-700">
-                        <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-                        <span>{req.email}</span>
-                      </div>
-                      {req.phone && (
-                        <div className="text-[10px] text-slate-400 mt-0.5">{req.phone}</div>
-                      )}
-                    </td>
+                      {/* Partner */}
+                      <td className="p-3.5">
+                        <div className="font-bold text-slate-900">
+                          {req.partner_name || linkedPartner?.name || req.partner_id}
+                        </div>
+                        <div className="text-[10px] font-mono text-[#1677D2] font-semibold">
+                          {req.partner_id}
+                        </div>
+                      </td>
 
-                    {/* Requested At */}
-                    <td className="p-3.5">
-                      <div className="text-slate-800 font-medium">
-                        {new Date(req.requested_at).toLocaleDateString()}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {new Date(req.requested_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                      </div>
-                    </td>
+                      {/* Contact */}
+                      <td className="p-3.5">
+                        <div className="flex items-center gap-1.5 text-slate-700">
+                          <Mail className="h-3 w-3 text-slate-400 shrink-0" />
+                          <span className="break-all">{req.email}</span>
+                        </div>
+                        {mobileDisplay && (
+                          <div className="flex items-center gap-1 text-[10px] text-slate-500 font-mono mt-0.5">
+                            <Phone className="h-2.5 w-2.5 text-slate-400 shrink-0" />
+                            <span>{mobileDisplay}</span>
+                          </div>
+                        )}
+                      </td>
 
-                    {/* Reason / Details */}
-                    <td className="p-3.5 max-w-xs">
-                      {activeView === "pending" ? (
-                        <span className="text-slate-600 italic">
-                          {req.reason || "No reason provided by partner."}
-                        </span>
-                      ) : (
+                      {/* Requested At */}
+                      <td className="p-3.5 whitespace-nowrap">
+                        <div className="text-slate-800 font-medium">
+                          {new Date(req.requested_at).toLocaleDateString("en-IN")}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {new Date(req.requested_at).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </div>
+                      </td>
+
+                      {/* Status & Audit Details */}
+                      <td className="p-3.5 max-w-xs">
                         <div className="space-y-1">
-                          <Badge
-                            className={`text-[9px] uppercase font-bold ${
-                              req.status === "approved"
-                                ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-100"
-                                : req.status === "completed"
-                                ? "bg-blue-100 text-blue-800 hover:bg-blue-100"
-                                : "bg-rose-100 text-rose-800 hover:bg-rose-100"
-                            }`}
-                          >
+                          <Badge className={`text-[9px] uppercase font-bold ${statusBadgeCls}`}>
                             {req.status}
                           </Badge>
+                          {req.reason && (
+                            <p className="text-slate-600 italic text-[11px] truncate" title={req.reason}>
+                              {req.reason}
+                            </p>
+                          )}
                           {req.approved_by && (
                             <div className="text-[10px] text-slate-500">
-                              Approved by: <span className="font-semibold text-slate-700">{req.approved_by}</span>
+                              Approved by <span className="font-semibold text-slate-700">{req.approved_by}</span>
+                              {req.approved_at ? ` · ${new Date(req.approved_at).toLocaleDateString("en-IN")}` : ""}
                             </div>
                           )}
                           {req.rejected_by && (
                             <div className="text-[10px] text-slate-500">
-                              Rejected by: <span className="font-semibold text-slate-700">{req.rejected_by}</span>
+                              Rejected by <span className="font-semibold text-slate-700">{req.rejected_by}</span>
                               {req.rejection_reason && (
                                 <p className="text-rose-600 italic mt-0.5">"{req.rejection_reason}"</p>
                               )}
                             </div>
                           )}
                         </div>
-                      )}
-                    </td>
+                      </td>
 
-                    {/* Actions */}
-                    <td className="p-3.5 pr-5 text-right">
-                      {req.status === "pending" ? (
+                      {/* Actions */}
+                      <td className="p-3.5 pr-5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
                           <Button
                             size="sm"
-                            onClick={() => setApprovingReq(req)}
-                            className="bg-[#08A66A] hover:bg-[#078d59] text-white text-xs h-7 px-2.5 font-bold gap-1 shadow-2xs"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Approve
-                          </Button>
-                          <Button
                             variant="outline"
-                            size="sm"
-                            onClick={() => {
-                              setRejectingReq(req);
-                              setRejectionReason("");
-                            }}
-                            className="text-rose-700 border-rose-200 hover:bg-rose-50 text-xs h-7 px-2.5 font-medium"
+                            onClick={() => setViewingReq(req)}
+                            className="text-slate-700 border-slate-200 hover:bg-slate-50 text-xs h-7 px-2 font-medium gap-1"
                           >
-                            <XCircle className="h-3.5 w-3.5" /> Reject
+                            <Eye className="h-3.5 w-3.5" /> Details
                           </Button>
+
+                          {req.status === "pending" && (
+                            <>
+                              <Button
+                                size="sm"
+                                onClick={() => setApprovingReq(req)}
+                                className="bg-[#08A66A] hover:bg-[#078d59] text-white text-xs h-7 px-2.5 font-bold gap-1 shadow-2xs"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  setRejectingReq(req);
+                                  setRejectionReason("");
+                                }}
+                                className="text-rose-700 border-rose-200 hover:bg-rose-50 text-xs h-7 px-2.5 font-medium gap-1"
+                              >
+                                <XCircle className="h-3.5 w-3.5" /> Reject
+                              </Button>
+                            </>
+                          )}
                         </div>
-                      ) : (
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          {req.updated_at ? new Date(req.updated_at).toLocaleDateString() : "-"}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </Card>
+
+      {/* ── DIALOG 0: Request Details ────────────────────────────────────────── */}
+      <Dialog open={!!viewingReq} onOpenChange={(open) => !open && setViewingReq(null)}>
+        <DialogContent className="max-w-lg w-[95vw] bg-white rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-[#1677D2]" />
+              Password Reset Request Details
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              Request {viewingReq?.id} · Audit &amp; security metadata (existing passwords are never stored or displayed).
+            </DialogDescription>
+          </DialogHeader>
+
+          {viewingReq && (() => {
+            const linkedPartner = partnerMap.get(viewingReq.partner_id);
+            const linkedShops = partnerShopsMap.get(viewingReq.partner_id) || [];
+            return (
+              <div className="space-y-3 text-xs py-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-200">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Partner</div>
+                    <div className="font-bold text-slate-900 mt-0.5">
+                      {viewingReq.partner_name || linkedPartner?.name || viewingReq.partner_id}
+                    </div>
+                    <div className="font-mono text-[10px] text-[#1677D2]">{viewingReq.partner_id}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Status</div>
+                    <div className="mt-1">
+                      <Badge className="uppercase text-[10px]">{viewingReq.status}</Badge>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Registered Email</div>
+                    <div className="font-mono text-slate-800 mt-0.5 break-all">{viewingReq.email}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Mobile Number</div>
+                    <div className="font-mono text-slate-800 mt-0.5">
+                      {viewingReq.phone || linkedPartner?.phone || "—"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Requested At</div>
+                    <div className="text-slate-700 mt-0.5">
+                      {new Date(viewingReq.requested_at).toLocaleString("en-IN")}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Last Updated</div>
+                    <div className="text-slate-700 mt-0.5">
+                      {viewingReq.updated_at ? new Date(viewingReq.updated_at).toLocaleString("en-IN") : "—"}
+                    </div>
+                  </div>
+                </div>
+
+                {linkedShops.length > 0 && (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                    <div className="text-[10px] font-bold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                      <Building2 className="h-3 w-3" /> Associated Referred Shops ({linkedShops.length})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {linkedShops.slice(0, 8).map((s) => (
+                        <Badge key={s.id} variant="outline" className="text-[10px] font-medium">
+                          {s.shop_name} ({s.id})
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Partner Reason</div>
+                  <div className="text-slate-700 mt-0.5 italic">
+                    {viewingReq.reason || "No reason specified."}
+                  </div>
+                </div>
+
+                {(viewingReq.approved_by || viewingReq.rejected_by) && (
+                  <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1">
+                    <div className="text-[10px] font-bold uppercase text-slate-400">Admin Audit Trail</div>
+                    {viewingReq.approved_by && (
+                      <div className="text-emerald-800">
+                        Approved by <strong>{viewingReq.approved_by}</strong>
+                        {viewingReq.approved_at ? ` on ${new Date(viewingReq.approved_at).toLocaleString("en-IN")}` : ""}
+                      </div>
+                    )}
+                    {viewingReq.rejected_by && (
+                      <div className="text-rose-800">
+                        Rejected by <strong>{viewingReq.rejected_by}</strong>
+                        {viewingReq.rejected_at ? ` on ${new Date(viewingReq.rejected_at).toLocaleString("en-IN")}` : ""}
+                        {viewingReq.rejection_reason ? ` — Reason: "${viewingReq.rejection_reason}"` : ""}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <DialogFooter className="gap-2">
+            {viewingReq?.status === "pending" && (
+              <>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const target = viewingReq;
+                    setViewingReq(null);
+                    setApprovingReq(target);
+                  }}
+                  className="bg-[#08A66A] hover:bg-[#078d59] text-white text-xs h-8 font-bold"
+                >
+                  Approve Reset
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const target = viewingReq;
+                    setViewingReq(null);
+                    setRejectingReq(target);
+                    setRejectionReason("");
+                  }}
+                  className="text-rose-700 border-rose-200 hover:bg-rose-50 text-xs h-8"
+                >
+                  Reject
+                </Button>
+              </>
+            )}
+            <Button size="sm" variant="outline" onClick={() => setViewingReq(null)} className="text-xs h-8">
+              Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* ── DIALOG 1: Confirm Approval ───────────────────────────────────────── */}
       <Dialog open={!!approvingReq} onOpenChange={(open) => !open && setApprovingReq(null)}>

@@ -45,6 +45,11 @@ import {
   maskAccountNumber,
   linkPartnerAuth,
 } from "@/lib/admin-partner-supabase";
+import {
+  INSTALLATION_PIPELINE_5_STAGES,
+  computePartnerMetrics,
+  resolveClientFiveStageIdx,
+} from "@/lib/superadmin-dashboard";
 import { toast } from "sonner";
 
 interface PartnersTabProps {
@@ -86,11 +91,14 @@ export function PartnersTab({
 
   const handleOpenDetails = async (partner: ReferralPartner) => {
     setSelectedPartner(partner);
+    setBankDetails(null);
     setDetailsModalOpen(true);
     setLoadingBank(true);
     try {
       const b = await fetchPartnerBankDetails(partner.id);
       setBankDetails(b);
+    } catch (err: any) {
+      toast.error(`Unable to load bank details: ${err?.message || "Permission denied"}`);
     } finally {
       setLoadingBank(false);
     }
@@ -168,7 +176,7 @@ export function PartnersTab({
 
           <div className="flex items-center gap-2 w-full md:w-auto">
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="text-xs h-9 w-[150px]">
+              <SelectTrigger className="text-xs h-9 w-full md:w-[150px]">
                 <SelectValue placeholder="Partner Status" />
               </SelectTrigger>
               <SelectContent>
@@ -183,7 +191,7 @@ export function PartnersTab({
       </Card>
 
       {/* Partners Table */}
-      <Card className="border-slate-200 shadow-xs">
+      <Card className="border-slate-200 shadow-xs min-w-0 overflow-hidden">
         <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between">
           <CardTitle className="text-xs font-bold text-slate-700 uppercase tracking-wider">
             Showing {filteredPartners.length} of {partners.length} Partners
@@ -214,12 +222,7 @@ export function PartnersTab({
                   </tr>
                 ) : (
                   filteredPartners.map((partner) => {
-                    const referred = clients.filter((c) => c.partner_id === partner.id);
-                    const installedCount = referred.filter((c) => c.installation_stage_idx >= 7).length;
-                    const partnerComms = commissions.filter((c) => c.partner_id === partner.id);
-                    const totalEarned = partnerComms
-                      .filter((c) => c.status === "available" || c.status === "paid")
-                      .reduce((sum, c) => sum + Number(c.amount), 0);
+                    const metrics = computePartnerMetrics(partner.id, clients, commissions);
 
                     return (
                       <tr key={partner.id} className="hover:bg-slate-50/70 transition-colors">
@@ -257,18 +260,22 @@ export function PartnersTab({
                         </td>
                         <td className="p-3">
                           <div className="font-bold text-slate-900">
-                            {referred.length} shops
+                            {metrics.referredCount} shops
                           </div>
                           <div className="text-[10px] text-emerald-600 font-medium">
-                            {installedCount} installed
+                            {metrics.installedCount} installed ({metrics.activeStage5Count} active)
                           </div>
                         </td>
                         <td className="p-3">
                           <div className="font-bold text-emerald-700 text-sm">
-                            ₹{totalEarned.toLocaleString()}
+                            ₹{metrics.commissionEarned.toLocaleString("en-IN")}
                           </div>
                           <div className="text-[10px] text-slate-500">
-                            {partnerComms.length} transactions
+                            Wallet: ₹{Number(partner.wallet_balance ?? 0).toLocaleString("en-IN")} ·{" "}
+                            {metrics.transactionCount} records
+                            {metrics.commissionPending > 0
+                              ? ` · ₹${metrics.commissionPending.toLocaleString("en-IN")} pending`
+                              : ""}
                           </div>
                         </td>
                         <td className="p-3">
@@ -341,7 +348,7 @@ export function PartnersTab({
 
       {/* ── PARTNER DETAILS & BANK MODAL ──────────────────────────────────── */}
       <Dialog open={detailsModalOpen} onOpenChange={setDetailsModalOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-2xl w-[95vw] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Users2 className="h-4 w-4 text-[#003B6F]" />
@@ -401,6 +408,45 @@ export function PartnersTab({
                 </div>
               </div>
             </div>
+
+            {/* Commission Ledger Summary (Verified DB Totals) */}
+            {selectedPartner && (() => {
+              const m = computePartnerMetrics(selectedPartner.id, clients, commissions);
+              return (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <div className="p-2.5 rounded-lg bg-slate-900 text-white">
+                    <span className="text-[10px] font-bold text-slate-300 uppercase">Wallet Balance</span>
+                    <p className="text-sm font-extrabold text-emerald-400 mt-0.5">
+                      ₹{Number(selectedPartner.wallet_balance ?? 0).toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                    <span className="text-[10px] font-bold text-emerald-700 uppercase">Earned Total</span>
+                    <p className="text-sm font-extrabold text-emerald-900 mt-0.5">
+                      ₹{Math.max(m.commissionEarned, Number(selectedPartner.total_earnings ?? 0)).toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200">
+                    <span className="text-[10px] font-bold text-blue-700 uppercase">Available</span>
+                    <p className="text-sm font-extrabold text-blue-900 mt-0.5">
+                      ₹{m.commissionAvailable.toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="text-[10px] font-bold text-slate-600 uppercase">Paid Out</span>
+                    <p className="text-sm font-extrabold text-slate-900 mt-0.5">
+                      ₹{m.commissionPaid.toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                    <span className="text-[10px] font-bold text-amber-700 uppercase">Pending</span>
+                    <p className="text-sm font-extrabold text-amber-900 mt-0.5">
+                      ₹{m.commissionPending.toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Bank & Payout Details (Protected) */}
             <div>
@@ -463,20 +509,45 @@ export function PartnersTab({
               <span className="font-bold text-slate-800 mb-2 block">
                 Referred Medical Shops ({clients.filter((c) => c.partner_id === selectedPartner?.id).length})
               </span>
-              <div className="max-h-40 overflow-y-auto border border-slate-100 rounded-md divide-y divide-slate-100">
-                {clients
-                  .filter((c) => c.partner_id === selectedPartner?.id)
-                  .map((c) => (
-                    <div key={c.id} className="p-2 flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-bold text-slate-800">{c.shop_name}</span>
-                        <span className="text-slate-400 text-[10px] ml-1.5">({c.city})</span>
-                      </div>
-                      <span className="font-semibold text-slate-600 text-[10px]">
-                        Stage {c.installation_stage_idx}: {c.installation_status}
-                      </span>
-                    </div>
-                  ))}
+              <div className="max-h-48 overflow-y-auto border border-slate-100 rounded-md divide-y divide-slate-100">
+                {clients.filter((c) => c.partner_id === selectedPartner?.id).length === 0 ? (
+                  <p className="p-3 text-slate-400 italic text-center">No referred shops assigned yet.</p>
+                ) : (
+                  clients
+                    .filter((c) => c.partner_id === selectedPartner?.id)
+                    .map((c) => {
+                      const fiveIdx = resolveClientFiveStageIdx(c);
+                      const stageLabel =
+                        fiveIdx === 0
+                          ? "Stage 0: Cancelled / Rejected"
+                          : `Stage ${fiveIdx}: ${
+                              INSTALLATION_PIPELINE_5_STAGES.find((s) => s.idx === fiveIdx)?.name ||
+                              c.installation_status
+                            }`;
+                      return (
+                        <div key={c.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-bold text-slate-800">{c.shop_name}</span>
+                            <span className="text-slate-400 text-[10px] ml-1.5">
+                              ({c.id} · {[c.city, c.state].filter(Boolean).join(", ")})
+                            </span>
+                          </div>
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-semibold shrink-0 ${
+                              fiveIdx === 5
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : fiveIdx === 0
+                                ? "bg-rose-50 text-rose-700 border-rose-200"
+                                : "bg-slate-50 text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {stageLabel}
+                          </Badge>
+                        </div>
+                      );
+                    })
+                )}
               </div>
             </div>
           </div>

@@ -12,9 +12,17 @@ import {
   type ReferralTermsVersion,
   type PartnerPasswordResetRequest,
   type PartnerShopLead,
+  type PartnerWalletTransaction,
+  type SubscriptionPayment,
+  type SubscriptionCoupon,
+  type SubscriptionCouponRedemption,
   fetchClients,
   fetchReferralPartners,
   fetchCommissions,
+  fetchPartnerWalletTransactions,
+  fetchSubscriptionPayments,
+  fetchSubscriptionCoupons,
+  fetchCouponRedemptions,
   fetchWithdrawalRequests,
   fetchWorkingLocations,
   fetchSubscriptionPlans,
@@ -35,6 +43,10 @@ interface SuperAdminContextType {
   clients: Client[];
   partners: ReferralPartner[];
   commissions: ReferralCommission[];
+  walletTransactions: PartnerWalletTransaction[];
+  subscriptionPayments: SubscriptionPayment[];
+  coupons: SubscriptionCoupon[];
+  couponRedemptions: SubscriptionCouponRedemption[];
   withdrawals: WithdrawalRequest[];
   passwordResets: PartnerPasswordResetRequest[];
   locations: WorkingLocation[];
@@ -59,7 +71,7 @@ export function useSuperAdminData() {
   return ctx;
 }
 
-const TAB_TO_ROUTE: Record<AdminTabKey, string> = {
+export const TAB_TO_ROUTE: Record<AdminTabKey, string> = {
   dashboard: "/superadmin/dashboard",
   reports: "/superadmin/reports",
   clients: "/superadmin/clients",
@@ -68,11 +80,11 @@ const TAB_TO_ROUTE: Record<AdminTabKey, string> = {
   subscriptions: "/superadmin/subscriptions",
   plans: "/superadmin/plans",
   partners: "/superadmin/referral-partners",
-  leads: "/superadmin/referral-partners",
-  password_resets: "/superadmin/referral-partners",
+  leads: "/superadmin/partner-leads",
+  password_resets: "/superadmin/password-resets",
   commissions: "/superadmin/commissions",
   withdrawals: "/superadmin/withdrawals",
-  locations: "/superadmin/plans",
+  locations: "/superadmin/working-locations",
   settings: "/superadmin/settings",
   terms: "/superadmin/settings",
   notifications: "/superadmin/notifications",
@@ -99,6 +111,9 @@ export function getTabFromPathname(pathname: string): AdminTabKey {
   if (pathname.includes("/superadmin/installations")) return "installations";
   if (pathname.includes("/superadmin/subscriptions")) return "subscriptions";
   if (pathname.includes("/superadmin/plans")) return "plans";
+  if (pathname.includes("/superadmin/partner-leads")) return "leads";
+  if (pathname.includes("/superadmin/password-resets")) return "password_resets";
+  if (pathname.includes("/superadmin/working-locations")) return "locations";
   if (pathname.includes("/superadmin/referral-partners")) return "partners";
   if (pathname.includes("/superadmin/commissions")) return "commissions";
   if (pathname.includes("/superadmin/withdrawals")) return "withdrawals";
@@ -127,6 +142,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
   const [clients, setClients] = useState<Client[]>([]);
   const [partners, setPartners] = useState<ReferralPartner[]>([]);
   const [commissions, setCommissions] = useState<ReferralCommission[]>([]);
+  const [walletTransactions, setWalletTransactions] = useState<PartnerWalletTransaction[]>([]);
+  const [subscriptionPayments, setSubscriptionPayments] = useState<SubscriptionPayment[]>([]);
+  const [coupons, setCoupons] = useState<SubscriptionCoupon[]>([]);
+  const [couponRedemptions, setCouponRedemptions] = useState<SubscriptionCouponRedemption[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [passwordResets, setPasswordResets] = useState<PartnerPasswordResetRequest[]>([]);
   const [locations, setLocations] = useState<WorkingLocation[]>([]);
@@ -141,6 +160,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
   const [convertingLead, setConvertingLead] = useState<PartnerShopLead | null>(null);
 
   const handleConvertLead = (lead: PartnerShopLead) => {
+    if (lead.converted_client_id) {
+      toast.info(`Lead ${lead.id} is already converted to Client ${lead.converted_client_id}.`);
+      return;
+    }
     setConvertingLead(lead);
     setAddClientOpen(true);
   };
@@ -164,6 +187,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
         cList,
         pList,
         commList,
+        walletTxList,
+        subPayList,
+        couponList,
+        redemptionList,
         wList,
         resetList,
         locList,
@@ -175,6 +202,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
         fetchClients(),
         fetchReferralPartners(),
         fetchCommissions(),
+        fetchPartnerWalletTransactions(),
+        fetchSubscriptionPayments(),
+        fetchSubscriptionCoupons(),
+        fetchCouponRedemptions(),
         fetchWithdrawalRequests(),
         fetchPasswordResetRequests(),
         fetchWorkingLocations(),
@@ -187,6 +218,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
       setClients(cList);
       setPartners(pList);
       setCommissions(commList);
+      setWalletTransactions(walletTxList);
+      setSubscriptionPayments(subPayList);
+      setCoupons(couponList);
+      setCouponRedemptions(redemptionList);
       setWithdrawals(wList);
       setPasswordResets(resetList);
       setLocations(locList);
@@ -241,12 +276,13 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
     clients: clients.length,
     partners: partners.length,
     leads: leads.length,
-    newLeads: leads.filter((l) => l.status === "contacted" || l.status === "demo_scheduled").length,
+    newLeads: leads.filter(
+      (l) => !l.converted_client_id && String(l.status || l.follow_up_status || "new").toLowerCase() === "new"
+    ).length,
     pendingResets: passwordResets.filter((r) => r.status === "pending").length,
     pendingDemos: pendingDemosCount,
     pendingWithdrawals: withdrawals.filter((w) => w.status === "requested").length,
     pendingCommissions: commissions.filter((c) => c.status === "pending").length,
-    notifications: 2,
   };
 
   return (
@@ -255,6 +291,10 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
         clients,
         partners,
         commissions,
+        walletTransactions,
+        subscriptionPayments,
+        coupons,
+        couponRedemptions,
         withdrawals,
         passwordResets,
         locations,
@@ -272,7 +312,7 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
         handleConvertLead,
       }}
     >
-      <div className="min-h-screen bg-[#F5F7FA] font-sans antialiased text-[#0B2545] flex flex-col selection:bg-[#00A86B] selection:text-white">
+      <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F5F7FA] font-sans antialiased text-[#0B2545] flex flex-col selection:bg-[#00A86B] selection:text-white">
         {/* ── 1. Desktop Fixed Sidebar ────────────────────────────────────────── */}
         <div className="hidden lg:block">
           <AdminSidebar
@@ -312,7 +352,7 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
 
         {/* ── 3. Main Body Container ────────────────────────────────────────── */}
         <div
-          className={`flex-1 flex flex-col transition-all duration-300 ${
+          className={`flex-1 min-w-0 w-full flex flex-col transition-all duration-300 ${
             sidebarOpen ? "lg:pl-64" : "lg:pl-20"
           }`}
         >
@@ -325,7 +365,7 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
           />
 
           {/* Content Area */}
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main className="flex-1 min-w-0 w-full p-3 sm:p-5 lg:p-8 max-w-7xl mx-auto">
             {loading ? (
               <div className="min-h-[50vh] flex flex-col items-center justify-center gap-3 text-slate-500">
                 <Loader2 className="h-8 w-8 animate-spin text-[#00A86B]" />
@@ -342,6 +382,7 @@ export function SuperAdminPortalLayout({ currentTab: propTab, children }: SuperA
           open={addClientOpen}
           onOpenChange={setAddClientOpen}
           onSuccess={handleClientCreated}
+          clients={clients}
           locations={locations}
           partners={partners}
           plans={plans}

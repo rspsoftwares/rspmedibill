@@ -1,6 +1,7 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { verifyPartnerSession } from "@/lib/supabase-auth";
 import { usePartnerData } from "@/components/partner/PartnerPortalLayout";
+import { isClientSubscriptionPaymentConfirmed } from "@/lib/superadmin-dashboard";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -33,11 +34,15 @@ export const Route = createFileRoute("/partner/dashboard")({
 
 function PartnerDashboardPage() {
   const navigate = useNavigate();
-  const { partner, clients, leads, balance, plans, onOpenWithdrawalModal } = usePartnerData();
+  const { partner, clients, leads, balance, plans, subscriptionPayments, onOpenWithdrawalModal } = usePartnerData();
 
   const partnerName = partner?.name || "Partner";
   const partnerId = partner?.id || "RP6802";
   const totalReferrals = clients.length + leads.length;
+  const paidActiveCount = clients.filter((c) =>
+    isClientSubscriptionPaymentConfirmed(c, subscriptionPayments, plans)
+  ).length;
+  const pendingPaymentCount = clients.length - paidActiveCount;
 
   const stage1Count = clients.filter((c) => (c.installation_stage_idx ?? 0) === 1 || c.installation_status === "new_registration").length;
   const stage2Count = clients.filter((c) => (c.installation_stage_idx ?? 0) === 2 || c.installation_status === "demo_approved").length;
@@ -65,6 +70,16 @@ function PartnerDashboardPage() {
             <PlusCircle className="h-4 w-4" />
             <span>Register Medical Shop</span>
           </Button>
+        </div>
+
+        {/* Key Partner Metrics */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Total Referred Shops</div><div className="text-lg font-black text-slate-900 mt-0.5">{clients.length}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Installation Completed</div><div className="text-lg font-black text-cyan-700 mt-0.5">{stage5Count}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Paid Active Customers</div><div className="text-lg font-black text-emerald-700 mt-0.5">{paidActiveCount}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Pending Payments</div><div className="text-lg font-black text-amber-600 mt-0.5">{pendingPaymentCount}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Total Commission</div><div className="text-lg font-black text-[#0B2545] mt-0.5">₹{(balance?.totalEarned ?? 0).toLocaleString("en-IN")}</div></CardContent></Card>
+          <Card className="border-slate-200 shadow-2xs bg-white"><CardContent className="p-3"><div className="text-[11px] text-slate-500">Available Wallet</div><div className="text-lg font-black text-[#00A86B] mt-0.5">₹{(balance?.availableBalance ?? 0).toLocaleString("en-IN")}</div></CardContent></Card>
         </div>
 
         {/* 5-Stage Onboarding Pipeline Progress */}
@@ -150,7 +165,7 @@ function PartnerDashboardPage() {
                   <span className="text-lg font-black text-[#00A86B]">{stage5Count}</span>
                 </div>
                 <div className="text-xs font-bold text-slate-900 mt-1">Active Customer</div>
-                <span className="text-[10px] font-semibold text-[#00A86B]">★ ₹1,000 Credited</span>
+                <span className="text-[10px] font-semibold text-[#00A86B]">★ ₹1,000 on Paid Stage 5</span>
               </CardContent>
             </Card>
           </div>

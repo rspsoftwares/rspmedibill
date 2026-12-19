@@ -45,12 +45,14 @@ type DbRow = {
   features: Record<string, boolean>;
   active: boolean;
   created_at: string;
+  business_type_id?: string | null;
+  product_edition_id?: string | null;
 };
 
 // ── Converters ────────────────────────────────────────────────────────────────
 
 function rowToTenant(row: DbRow): Tenant {
-  const type = row.type as BusinessType;
+  const type = (row.type === "Supplier" ? "Medical" : row.type) as BusinessType;
   return {
     id: row.id,
     name: row.name,
@@ -65,6 +67,18 @@ function rowToTenant(row: DbRow): Tenant {
     features: { ...defaultFeatures(type), ...(row.features ?? {}) } as Features,
     active: row.active ?? true,
     createdAt: row.created_at,
+    businessTypeId:
+      row.business_type_id === "supplier_distributor"
+        ? "supplier_distributor"
+        : row.business_type_id === "retailer"
+          ? "retailer"
+          : undefined,
+    productEditionId:
+      row.product_edition_id === "rsp_medibill_erp" ||
+        row.product_edition_id === "rsp_medibill" ||
+        row.product_edition_id === "rsp_medibill_entrepreneur"
+        ? row.product_edition_id
+        : undefined,
   };
 }
 
@@ -82,6 +96,8 @@ function tenantToRow(t: Tenant): DbRow {
     features: t.features as unknown as Record<string, boolean>,
     active: t.active,
     created_at: t.createdAt,
+    ...(t.businessTypeId ? { business_type_id: t.businessTypeId } : {}),
+    ...(t.productEditionId ? { product_edition_id: t.productEditionId } : {}),
   };
 }
 

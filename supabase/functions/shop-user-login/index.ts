@@ -215,7 +215,7 @@ serve(async (req: Request) => {
     // Verify tenant is active
     const { data: tenant, error: tenantErr } = await supabaseAdmin
       .from("tenants")
-      .select("id, name, admin_name, active")
+      .select("id, name, admin_name, active, business_type_id, product_edition_id")
       .eq("id", targetTenantId)
       .eq("active", true)
       .maybeSingle();
@@ -223,6 +223,14 @@ serve(async (req: Request) => {
     if (tenantErr || !tenant) {
       await artificialDelay(250);
       return genericErrorResponse(401);
+    }
+
+    if (tenant.product_edition_id === "rsp_medibill_entrepreneur") {
+      await artificialDelay(250);
+      return new Response(
+        JSON.stringify({ success: false, error: "RSP MediBill Entrepreneur Edition is not available yet." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     // If profile is an employee, verify matching active employee record in public.employees
@@ -348,6 +356,8 @@ serve(async (req: Request) => {
             admin_name: tenant.admin_name,
             role: profile?.role || role,
             must_change_password: mustChangePassword,
+            business_type_id: tenant.business_type_id || "retailer",
+            product_edition_id: tenant.product_edition_id || "rsp_medibill",
           },
         },
       }),

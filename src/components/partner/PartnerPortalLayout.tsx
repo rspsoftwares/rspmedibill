@@ -42,8 +42,12 @@ import {
   type SubscriptionPlan,
   type PortalNotification,
   type PartnerShopLead,
+  type PartnerWalletTransaction,
+  type SubscriptionPayment,
   fetchPartnerClients,
   fetchCommissions,
+  fetchPartnerWalletTransactions,
+  fetchSubscriptionPayments,
   fetchWithdrawalRequests,
   requestWithdrawal,
   fetchPartnerBankDetails,
@@ -75,6 +79,8 @@ interface PartnerContextType {
   clients: Client[];
   leads: PartnerShopLead[];
   commissions: ReferralCommission[];
+  walletTransactions: PartnerWalletTransaction[];
+  subscriptionPayments: SubscriptionPayment[];
   withdrawals: WithdrawalRequest[];
   bankDetails: PartnerBankDetails | null;
   terms: ReferralTermsVersion[];
@@ -147,6 +153,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
   const [clients, setClients] = useState<Client[]>([]);
   const [leads, setLeads] = useState<PartnerShopLead[]>([]);
   const [commissions, setCommissions] = useState<ReferralCommission[]>([]);
+  const [walletTransactions, setWalletTransactions] = useState<PartnerWalletTransaction[]>([]);
+  const [subscriptionPayments, setSubscriptionPayments] = useState<SubscriptionPayment[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
   const [bankDetails, setBankDetails] = useState<PartnerBankDetails | null>(null);
   const [terms, setTerms] = useState<ReferralTermsVersion[]>([]);
@@ -184,6 +192,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
         clientsRes,
         leadsRes,
         commsRes,
+        walletTxRes,
+        subPayRes,
         wdsRes,
         bankRes,
         termsRes,
@@ -194,6 +204,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
         fetchPartnerClients(partnerId),
         fetchPartnerShopLeads(partnerId),
         fetchCommissions(partnerId),
+        fetchPartnerWalletTransactions(partnerId),
+        fetchSubscriptionPayments(),
         fetchWithdrawalRequests(partnerId),
         fetchPartnerBankDetails(partnerId),
         fetchReferralTerms(),
@@ -205,6 +217,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
       const partnerClients = clientsRes.status === "fulfilled" ? clientsRes.value : [];
       const partnerLeads = leadsRes.status === "fulfilled" ? leadsRes.value : [];
       const partnerComms = commsRes.status === "fulfilled" ? commsRes.value : [];
+      const partnerWalletTxs = walletTxRes.status === "fulfilled" ? walletTxRes.value : [];
+      const partnerSubPayments = subPayRes.status === "fulfilled" ? subPayRes.value : [];
       const partnerWds = wdsRes.status === "fulfilled" ? wdsRes.value : [];
       const bDetails = bankRes.status === "fulfilled" ? bankRes.value : null;
       const allTerms = termsRes.status === "fulfilled" ? termsRes.value : [];
@@ -223,6 +237,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
       setClients(partnerClients);
       setLeads(partnerLeads);
       setCommissions(partnerComms);
+      setWalletTransactions(partnerWalletTxs);
+      setSubscriptionPayments(partnerSubPayments);
       setWithdrawals(partnerWds);
       setBankDetails(bDetails);
       setTerms(allTerms);
@@ -414,6 +430,8 @@ export function PartnerPortalLayout({ activeTab: propActiveTab, children }: Part
         clients,
         leads,
         commissions,
+        walletTransactions,
+        subscriptionPayments,
         withdrawals,
         bankDetails,
         terms,

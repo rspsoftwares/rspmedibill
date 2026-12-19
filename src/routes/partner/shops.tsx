@@ -2,6 +2,7 @@ import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { verifyPartnerSession } from "@/lib/supabase-auth";
 import { usePartnerData } from "@/components/partner/PartnerPortalLayout";
+import { resolveStage5BonusStatus } from "@/lib/superadmin-dashboard";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,7 +42,7 @@ export const Route = createFileRoute("/partner/shops")({
 
 function PartnerShopsPage() {
   const navigate = useNavigate();
-  const { clients, leads } = usePartnerData();
+  const { clients, leads, commissions, walletTransactions, subscriptionPayments, plans } = usePartnerData();
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<"all" | "active" | "leads">("all");
 
@@ -297,6 +298,7 @@ function PartnerShopsPage() {
                   filtered.map((shop) => {
                     const isStage5 =
                       (shop.installation_stage_idx ?? 0) >= 5 || shop.installation_status === "active_customer";
+                    const bonus = resolveStage5BonusStatus(shop, commissions, walletTransactions, subscriptionPayments, plans);
 
                     return (
                       <tr key={shop.id} className="hover:bg-slate-50/80 transition-colors">
@@ -353,9 +355,25 @@ function PartnerShopsPage() {
                         </td>
 
                         <td className="py-3.5 px-4 text-right">
-                          {isStage5 ? (
+                          {bonus.status === "credited" || bonus.status === "paid" ? (
                             <span className="font-bold text-[#00A86B] text-xs">
-                              ₹1,000 Credited
+                              {bonus.label}
+                            </span>
+                          ) : bonus.status === "reconciliation_required" ? (
+                            <span className="font-semibold text-rose-600 text-xs">
+                              {bonus.label}
+                            </span>
+                          ) : bonus.status === "payment_pending" ? (
+                            <span className="font-medium text-amber-700 text-xs">
+                              Awaiting Payment Verification
+                            </span>
+                          ) : bonus.status === "qualified_uncredited" ? (
+                            <span className="font-medium text-blue-700 text-xs">
+                              Payment Verified · Pending Credit
+                            </span>
+                          ) : bonus.status === "pending" ? (
+                            <span className="font-medium text-amber-700 text-xs">
+                              {bonus.label}
                             </span>
                           ) : (
                             <span className="text-slate-400 text-xs">

@@ -79,23 +79,44 @@ export interface Client {
   tenant_id?: string;
   shop_name: string;
   owner_name: string;
+  contact_person?: string;
   phone: string;
   email?: string;
   address?: string;
+  address_line_1?: string;
+  address_line_2?: string;
   city?: string;
+  district?: string;
   state: string;
   pincode?: string;
   business_type?: string;
+  business_type_id?: "retailer" | "supplier_distributor";
+  product_edition_id?: "rsp_medibill" | "rsp_medibill_erp" | "rsp_medibill_entrepreneur";
   gst_no?: string;
   drug_license_no?: string;
+  drug_license_validity?: string;
+  company_pan?: string;
+  logo_url?: string;
   partner_id?: string; // refers to ReferralPartner.id
   plan_id: string;
   account_status: "demo" | "active" | "expired" | "suspended" | "cancelled";
+  payment_status?: "paid" | "pending" | "overdue" | "trial" | "waived";
+  last_payment_date?: string;
+  activation_status?: string;
+  archived_at?: string;
+  archived_by?: string;
+  archive_reason?: string;
   installation_status: InstallationStageKey;
   installation_stage_idx: number;
   preferred_demo_date?: string;
   demo_start_date?: string;
   demo_expiry_date?: string;
+  subscription_expires_at?: string;
+  renewal_status?: "auto_renew" | "manual" | "trial" | "paused" | "cancelled";
+  max_users?: number;
+  max_branches?: number;
+  trial_days?: number;
+  storage_limit_mb?: number;
   paid_subscription_start?: string;
   admin_notes?: string;
   created_at: string;
@@ -114,10 +135,99 @@ export interface ReferralPartner {
   working_locations: string[]; // e.g. ["Bengaluru", "Hindupur"]
   commission_plan: string;
   custom_bonus_amount?: number;
+  wallet_balance?: number;
+  total_earnings?: number;
   terms_accepted_version?: string;
   terms_accepted_at?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface PartnerWalletTransaction {
+  id: string;
+  partner_id: string;
+  client_id?: string | null;
+  amount: number;
+  type: "credit" | "debit" | "adjustment";
+  status: "pending" | "completed" | "failed" | "reversed";
+  description?: string;
+  reference_id?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface SubscriptionPayment {
+  id: string;
+  payment_reference?: string;
+  client_id: string;
+  plan_id: string;
+  plan_name?: string;
+  billing_cycle?: "monthly" | "yearly" | "custom";
+  base_amount?: number;
+  coupon_code?: string | null;
+  discount_amount?: number;
+  payable_amount?: number;
+  paid_amount?: number;
+  amount: number;
+  payment_method?: "phonepe_upi" | "cash";
+  payment_mode:
+    | "phonepe_upi"
+    | "cash"
+    | "upi"
+    | "bank_transfer"
+    | "neft_rtgs"
+    | "imps"
+    | "card"
+    | "cheque"
+    | "other";
+  transaction_reference: string | null;
+  received_by?: string | null;
+  payment_date?: string;
+  payment_status: "pending" | "verified" | "rejected" | "failed" | "refunded" | "reversed";
+  payment_notes?: string | null;
+  notes?: string | null;
+  payment_screenshot_path?: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+  rejection_reason?: string | null;
+  subscription_start?: string | null;
+  subscription_end?: string | null;
+  previous_expiry_at?: string | null;
+  renewal_number?: number;
+  is_renewal?: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface SubscriptionCoupon {
+  id: string;
+  code: string;
+  description?: string | null;
+  discount_type: "percentage" | "fixed";
+  discount_value: number;
+  max_discount_amount?: number | null;
+  min_plan_amount: number;
+  applicable_plan_ids: string[];
+  applicable_billing_cycles: string[];
+  starts_at?: string | null;
+  expires_at?: string | null;
+  max_total_uses?: number | null;
+  max_uses_per_client: number;
+  used_count: number;
+  active: boolean;
+  created_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface SubscriptionCouponRedemption {
+  id: string;
+  coupon_id: string;
+  coupon_code: string;
+  client_id: string;
+  payment_id: string;
+  discount_amount: number;
+  redeemed_at: string;
 }
 
 export interface PartnerBankDetails {
@@ -180,14 +290,29 @@ export interface WorkingLocation {
 export interface SubscriptionPlan {
   id: string;
   name: string;
+  tier?: "free" | "basic" | "standard" | "premium" | "enterprise";
+  product_edition_id?: "rsp_medibill" | "rsp_medibill_erp" | "rsp_medibill_entrepreneur" | null;
   price: number;
   original_price?: number;
   discount_percent?: number;
   billing_cycle: "monthly" | "yearly" | "custom";
   duration_days?: number;
   duration_text?: string;
+  max_users?: number;
+  max_branches?: number;
+  trial_days?: number;
+  storage_limit_mb?: number;
   description?: string;
   features?: string[];
+  feature_entitlements?: {
+    multiBranch?: boolean;
+    gstReports?: boolean;
+    advancedReports?: boolean;
+    interBranchTransfer?: boolean;
+    bulkExcelExport?: boolean;
+    auditLogs?: boolean;
+    customBranding?: boolean;
+  };
   default_partner_bonus: number;
   active: boolean;
   created_at: string;
@@ -538,6 +663,44 @@ export async function toggleWorkingLocationStatus(
   });
 }
 
+export async function updateWorkingLocation(
+  locationId: string,
+  updates: { city: string; state: string; active: boolean },
+  actorName = "Admin",
+): Promise<WorkingLocation> {
+  const cleanCity = updates.city.trim();
+  const cleanState = updates.state.trim();
+  if (!cleanCity || !cleanState) {
+    throw new Error("Both city and state are required.");
+  }
+
+  const { data, error } = await supabase
+    .from("working_locations")
+    .update({
+      city: cleanCity,
+      state: cleanState,
+      active: updates.active,
+    })
+    .eq("id", locationId)
+    .select()
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || "Failed to update working location.");
+  }
+
+  await logAuditEvent({
+    actor_name: actorName,
+    actor_role: "Main Admin",
+    action: `Updated Working Location ${locationId} (${cleanCity}, ${cleanState}, active=${updates.active})`,
+    entity_type: "working_location",
+    entity_id: locationId,
+    new_value: { city: cleanCity, state: cleanState, active: updates.active },
+  });
+
+  return data as WorkingLocation;
+}
+
 // ============================================================================
 // SUBSCRIPTION PLANS SERVICE
 // ============================================================================
@@ -826,8 +989,8 @@ export async function fetchReferralPartners(): Promise<ReferralPartner[]> {
     working_locations: Array.isArray(p.working_locations)
       ? p.working_locations
       : typeof p.working_locations === "string"
-      ? JSON.parse(p.working_locations || "[]")
-      : [],
+        ? JSON.parse(p.working_locations || "[]")
+        : [],
   }));
 }
 
@@ -926,8 +1089,8 @@ export async function createReferralPartner(
     working_locations: Array.isArray(edgeRes.partner.working_locations)
       ? edgeRes.partner.working_locations
       : typeof edgeRes.partner.working_locations === "string"
-      ? JSON.parse(edgeRes.partner.working_locations || "[]")
-      : [],
+        ? JSON.parse(edgeRes.partner.working_locations || "[]")
+        : [],
   } as ReferralPartner;
 
   if (input.bank_details) {
@@ -1344,38 +1507,50 @@ export async function updateLeadFollowUp(
   _unusedFollowUpDate?: string | null
 ): Promise<void> {
   const dbStatus = toDbLeadStatus(status);
+  const pslStatus =
+    dbStatus === "approved"
+      ? "converted"
+      : dbStatus === "rejected"
+        ? "not_interested"
+        : dbStatus;
 
-  // We ONLY update existing columns: status and admin_notes
-  const payload: any = {
-    status: dbStatus,
-    admin_notes: adminNotes?.trim() || null,
-  };
+  // 1. Update canonical partner_shop_leads first (matches fetchPartnerLeads primary source)
+  const { data: pslRows, error: pslErr } = await supabase
+    .from("partner_shop_leads")
+    .update({
+      follow_up_status: pslStatus,
+      admin_notes: adminNotes?.trim() || null,
+    })
+    .eq("id", leadId)
+    .select("id");
 
-  // 1. Try update on partner_leads
-  const { error } = await supabase
-    .from("partner_leads")
-    .update(payload)
-    .eq("id", leadId);
-
-  if (!error) return;
-
-  // 2. Fallback to partner_shop_leads if partner_leads table not found
-  if (error.code === "42P01" || error.message?.includes("partner_leads")) {
-    const { error: pslErr } = await supabase
-      .from("partner_shop_leads")
-      .update({
-        follow_up_status: dbStatus === "approved" ? "converted" : dbStatus === "rejected" ? "not_interested" : dbStatus,
-        admin_notes: adminNotes?.trim() || null,
-      })
-      .eq("id", leadId);
-
-    if (pslErr) {
-      throw new Error(pslErr.message);
-    }
+  if (!pslErr && pslRows && pslRows.length > 0) {
     return;
   }
 
-  throw new Error(error.message || "Failed to update lead status and notes.");
+  // 2. Fallback to legacy partner_leads if row lives there or partner_shop_leads missing
+  const { data: plRows, error: plErr } = await supabase
+    .from("partner_leads")
+    .update({
+      status: dbStatus,
+      admin_notes: adminNotes?.trim() || null,
+    })
+    .eq("id", leadId)
+    .select("id");
+
+  if (!plErr && plRows && plRows.length > 0) {
+    return;
+  }
+
+  if (pslErr && plErr) {
+    throw new Error(pslErr.message || plErr.message || "Failed to update lead status and notes.");
+  }
+  if (pslErr && pslErr.code !== "42P01") {
+    throw new Error(pslErr.message);
+  }
+  if (plErr && plErr.code !== "42P01") {
+    throw new Error(plErr.message);
+  }
 }
 
 export const updateLeadStatusAndNotes = updateLeadFollowUp;
@@ -1385,36 +1560,42 @@ export async function convertLeadToClient(
   clientId: string,
   adminNotes?: string
 ): Promise<void> {
-  // Update partner_leads with converted_client_id and status: 'approved' (lowercase)
-  // Does NOT create any tenant or bypass client creation.
-  const payload: any = {
-    converted_client_id: clientId,
-    status: "approved",
-  };
-  if (adminNotes?.trim()) {
-    payload.admin_notes = adminNotes.trim();
-  }
-
   try {
-    const { error } = await supabase
-      .from("partner_leads")
-      .update(payload)
-      .eq("id", leadId);
+    const pslPayload: Record<string, any> = {
+      converted_client_id: clientId,
+      follow_up_status: "converted",
+      converted_at: new Date().toISOString(),
+    };
+    if (adminNotes?.trim()) {
+      pslPayload.admin_notes = adminNotes.trim();
+    }
 
-    if (!error) return;
+    const { data: pslRows, error: pslErr } = await supabase
+      .from("partner_shop_leads")
+      .update(pslPayload)
+      .eq("id", leadId)
+      .select("id");
 
-    if (error.code === "42P01" || error.message?.includes("partner_leads")) {
-      await supabase
-        .from("partner_shop_leads")
-        .update({
-          converted_client_id: clientId,
-          follow_up_status: "converted",
-          admin_notes: adminNotes?.trim() || null,
-        })
-        .eq("id", leadId);
+    if (!pslErr && pslRows && pslRows.length > 0) {
       return;
     }
-    console.warn("[PartnerLeads] Direct partner_leads conversion update:", error.message);
+
+    const plPayload: Record<string, any> = {
+      converted_client_id: clientId,
+      status: "approved",
+    };
+    if (adminNotes?.trim()) {
+      plPayload.admin_notes = adminNotes.trim();
+    }
+
+    const { error: plErr } = await supabase
+      .from("partner_leads")
+      .update(plPayload)
+      .eq("id", leadId);
+
+    if (plErr && plErr.code !== "42P01") {
+      console.warn("[PartnerLeads] Direct partner_leads conversion update:", plErr.message);
+    }
   } catch (err) {
     console.warn("[PartnerLeads] convertLeadToClient exception:", err);
   }
@@ -1685,17 +1866,28 @@ export async function createClient(
     tenant_id?: string;
     shop_name: string;
     owner_name: string;
+    contact_person?: string;
     phone: string;
     email?: string;
     address?: string;
     city?: string;
+    district?: string;
     state: string;
     pincode?: string;
     business_type?: string;
+    business_type_id?: "retailer" | "supplier_distributor";
+    product_edition_id?: "rsp_medibill" | "rsp_medibill_erp";
     gst_no?: string;
+    drug_license_no?: string;
+    company_pan?: string;
+    logo_url?: string;
     partner_id?: string;
     plan_id?: string;
     preferred_demo_date?: string;
+    subscription_start_date?: string;
+    subscription_expiry_date?: string;
+    trial_days?: number;
+    renewal_status?: "auto_renew" | "manual" | "trial" | "paused" | "cancelled";
     admin_notes?: string;
   },
   creatorRole = "partner",
@@ -1703,11 +1895,63 @@ export async function createClient(
 ): Promise<Client> {
   const cleanPhone = input.phone.trim().replace(/\D/g, "").slice(-10);
 
+  // Guard disabled future edition on backend call site too
+  if ((input.product_edition_id as string) === "rsp_medibill_entrepreneur") {
+    throw new Error("RSP MediBill Entrepreneur Edition is not available yet.");
+  }
+
+  // Try unified dynamic provisioning RPC first when creating via Super Admin with explicit edition
+  if (creatorRole === "admin" && input.tenant_id && input.product_edition_id) {
+    try {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc("fn_admin_create_client_with_edition", {
+        p_tenant_id: input.tenant_id,
+        p_business_type_id: input.business_type_id || (input.product_edition_id === "rsp_medibill_erp" ? "supplier_distributor" : "retailer"),
+        p_product_edition_id: input.product_edition_id,
+        p_plan_id: input.plan_id || "standard_monthly",
+        p_shop_name: input.shop_name.trim(),
+        p_owner_name: input.owner_name.trim(),
+        p_phone: cleanPhone,
+        p_email: input.email?.trim() || null,
+        p_contact_person: input.contact_person?.trim() || null,
+        p_address: input.address?.trim() || null,
+        p_city: input.city?.trim() || null,
+        p_district: input.district?.trim() || null,
+        p_state: input.state?.trim() || "Karnataka",
+        p_pincode: input.pincode?.trim() || null,
+        p_gstin: input.gst_no?.trim() || null,
+        p_drug_license_no: input.drug_license_no?.trim() || null,
+        p_pan_no: input.company_pan?.trim() || null,
+        p_logo_url: input.logo_url?.trim() || null,
+        p_partner_id: input.partner_id || null,
+        p_start_date: input.subscription_start_date || new Date().toISOString(),
+        p_expiry_date: input.subscription_expiry_date || null,
+        p_trial_days: input.trial_days ?? null,
+        p_renewal_status: input.renewal_status || "trial",
+        p_max_users: null,
+        p_max_branches: null,
+        p_admin_notes: input.admin_notes?.trim() || null,
+      });
+
+      if (!rpcErr && rpcRes && (rpcRes as any).success && (rpcRes as any).client_id) {
+        const { data: createdRow } = await supabase
+          .from("clients")
+          .select("*")
+          .eq("id", (rpcRes as any).client_id)
+          .single();
+        if (createdRow) {
+          return createdRow as Client;
+        }
+      }
+    } catch (rpcEx) {
+      console.warn("[ClientService] fn_admin_create_client_with_edition fallback:", rpcEx);
+    }
+  }
+
   // 1. Check if client with this phone already exists to ensure idempotency and avoid duplicate crash
   const { data: existingClient } = await supabase
     .from("clients")
     .select("*")
-    .eq("phone", input.phone.trim())
+    .or(`phone.eq.${cleanPhone},phone.eq.${input.phone.trim()}`)
     .maybeSingle();
 
   if (existingClient) {
@@ -1776,7 +2020,15 @@ export async function createClient(
   }
 
   const now = new Date();
-  const demoExpiry = new Date(now.getTime() + 5 * 24 * 60 * 60 * 1000).toISOString();
+  const trialDays = Math.max(0, input.trial_days ?? 5);
+  const demoExpiry =
+    input.subscription_expiry_date ||
+    new Date(now.getTime() + trialDays * 24 * 60 * 60 * 1000).toISOString();
+
+  const resolvedBtId =
+    input.business_type_id ||
+    (input.product_edition_id === "rsp_medibill_erp" ? "supplier_distributor" : "retailer");
+  const resolvedEditionId = input.product_edition_id || "rsp_medibill";
 
   const newClientPayload = {
     id: clientId,
@@ -1787,27 +2039,66 @@ export async function createClient(
     email: input.email?.trim() || null,
     address: input.address?.trim() || null,
     city: input.city?.trim() || null,
+    district: input.district?.trim() || null,
     state: input.state.trim(),
     pincode: input.pincode?.trim() || null,
-    business_type: input.business_type?.trim() || "retail_pharmacy",
+    business_type: input.business_type?.trim() || (resolvedBtId === "supplier_distributor" ? "supplier_distributor" : "retail_pharmacy"),
+    business_type_id: resolvedBtId,
+    product_edition_id: resolvedEditionId,
     gst_no: input.gst_no?.trim() || null,
+    drug_license_no: input.drug_license_no?.trim() || null,
+    company_pan: input.company_pan?.trim() || null,
+    logo_url: input.logo_url?.trim() || null,
     partner_id: input.partner_id || null,
     plan_id: input.plan_id || "standard_monthly",
     account_status: "demo" as const,
     installation_status: "new_registration" as const,
     installation_stage_idx: 1,
     preferred_demo_date: input.preferred_demo_date || null,
-    demo_start_date: now.toISOString(),
+    demo_start_date: input.subscription_start_date || now.toISOString(),
     demo_expiry_date: demoExpiry,
+    subscription_expires_at: demoExpiry,
+    renewal_status: input.renewal_status || "trial",
+    admin_notes: input.admin_notes?.trim() || null,
     created_at: now.toISOString(),
     updated_at: now.toISOString(),
   };
 
-  const { data, error } = await supabase
+  let insertRes = await supabase
     .from("clients")
     .insert(newClientPayload)
     .select()
     .single();
+
+  if (insertRes.error && (insertRes.error.message?.includes("does not exist") || insertRes.error.message?.includes("schema cache") || (insertRes.error as any).code === "PGRST204")) {
+    const legacyPayload = {
+      id: clientId,
+      tenant_id: input.tenant_id || null,
+      shop_name: input.shop_name.trim(),
+      owner_name: input.owner_name.trim(),
+      phone: input.phone.trim(),
+      email: input.email?.trim() || null,
+      address: input.address?.trim() || null,
+      city: input.city?.trim() || null,
+      state: input.state.trim(),
+      pincode: input.pincode?.trim() || null,
+      business_type: resolvedBtId === "supplier_distributor" ? "supplier_distributor" : (input.business_type?.trim() || "retail_pharmacy"),
+      gst_no: input.gst_no?.trim() || null,
+      partner_id: input.partner_id || null,
+      plan_id: input.plan_id || "standard_monthly",
+      account_status: "demo" as const,
+      installation_status: "new_registration" as const,
+      installation_stage_idx: 1,
+      preferred_demo_date: input.preferred_demo_date || null,
+      demo_start_date: now.toISOString(),
+      demo_expiry_date: demoExpiry,
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    };
+    insertRes = await supabase.from("clients").insert(legacyPayload).select().single();
+  }
+
+  const { data, error } = insertRes;
 
   if (error || !data) {
     throw new Error(error?.message || "Failed to register medical shop client.");
@@ -1869,7 +2160,22 @@ export async function updateClientInstallationStage(
     throw new Error(fetchErr?.message || `Client "${clientId}" not found.`);
   }
 
-  const currentIdx = currentClient.installation_stage_idx ?? 1;
+  const rawIdx = currentClient.installation_stage_idx ?? 1;
+  const rawKey = String(currentClient.installation_status || "").toLowerCase().trim();
+  const currentIdx =
+    rawKey === "cancelled_or_rejected" || rawIdx === 0
+      ? 0
+      : rawKey === "active_customer" || rawIdx === 9
+        ? 5
+        : rawKey === "successfully_installed" || rawKey === "subscription_pending" || rawIdx === 7 || rawIdx === 8
+          ? 4
+          : rawKey === "installation_scheduled" || rawKey === "installation_in_progress" || rawKey === "training_in_progress" || rawIdx === 6
+            ? 3
+            : rawKey === "demo_approved" || rawKey === "demo_created"
+              ? 2
+              : rawIdx > 5
+                ? Math.min(rawIdx, 5)
+                : rawIdx;
   const transitionCheck = isValidStageTransition(currentIdx, stageDef.idx);
   if (!transitionCheck.valid) {
     throw new Error(transitionCheck.reason || "Invalid stage transition.");
@@ -1882,13 +2188,10 @@ export async function updateClientInstallationStage(
     updated_at: now,
   };
 
-  // Stage 5: Active Customer
-  if (stageDef.idx === 5) {
-    patch.account_status = "active";
-    if (!currentClient.paid_subscription_start) {
-      patch.paid_subscription_start = now;
-    }
-  } else if (stageDef.idx === 0) {
+  // Stage 5: Active Customer marks installation complete ONLY.
+  // Do NOT automatically set account_status = 'active' or paid_subscription_start;
+  // paid activation happens strictly upon Super Admin manual payment verification.
+  if (stageDef.idx === 0) {
     // Stage 0: Cancelled or Rejected (Terminal)
     patch.account_status = "cancelled";
   }
@@ -1921,43 +2224,50 @@ export async function updateClientInstallationStage(
     console.warn("[ClientService] Stage audit log insert warning:", logErr);
   }
 
-  // 3. Stage 5 Partner Wallet Bonus (Exactly ₹1,000 once per eligible shop)
+  // 3. Stage 5 Partner Wallet Bonus (Exactly ₹1,000 once per eligible referred shop AFTER verified paid subscription)
   if (stageDef.idx === 5 && data.partner_id) {
-    const bonusRefId = `BONUS-S5-${clientId}`;
     try {
-      // First attempt database RPC fn_credit_stage5_partner_bonus
-      const { error: rpcErr } = await supabase.rpc("fn_credit_stage5_partner_bonus", {
-        p_client_id: clientId,
-        p_partner_id: data.partner_id,
-        p_technician: technician || undefined,
-      });
-
-      if (rpcErr) {
-        // Fallback: Atomic query check to prevent duplicate credits
-        const { data: existingBonus } = await supabase
-          .from("referral_commissions")
-          .select("id")
+      const [paymentRes, planRes] = await Promise.all([
+        supabase
+          .from("subscription_payments")
+          .select("id, amount, plan_id, payment_status")
           .eq("client_id", clientId)
-          .eq("partner_id", data.partner_id)
-          .maybeSingle();
+          .eq("payment_status", "verified")
+          .gt("amount", 0)
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from("subscription_plans")
+          .select("id, price")
+          .eq("id", data.plan_id)
+          .maybeSingle(),
+      ]);
 
-        if (!existingBonus) {
-          await supabase.from("referral_commissions").insert({
-            id: `COMM-${Date.now()}`,
-            partner_id: data.partner_id,
-            client_id: clientId,
-            amount: 1000,
-            commission_type: "fixed_bonus",
-            status: "available",
-            trigger_reason: "stage5_active_customer",
-            notes: `Stage 5: Active Customer activation bonus (₹1,000 credited to partner ${data.partner_id}, Ref: ${bonusRefId})`,
-            created_at: now,
-            updated_at: now,
-          });
+      const planPrice = Number(planRes.data?.price ?? 0);
+      const hasVerifiedPayment = Boolean(paymentRes.data) && !paymentRes.error;
+      const paymentVerified =
+        hasVerifiedPayment &&
+        data.account_status === "active" &&
+        Boolean(data.paid_subscription_start) &&
+        planPrice > 0;
+
+      if (paymentVerified) {
+        // Server RPC fn_credit_stage5_partner_bonus enforces BONUS-S5-${clientId} idempotency for ₹1,000.
+        const { error: rpcErr } = await supabase.rpc("fn_credit_stage5_partner_bonus", {
+          p_client_id: clientId,
+          p_partner_id: data.partner_id,
+          p_technician: technician || undefined,
+        });
+        if (rpcErr) {
+          console.warn("[ClientService] Stage 5 bonus RPC notice:", rpcErr.message);
         }
+      } else {
+        console.info(
+          `[ClientService] Client ${clientId} reached Stage 5 (active_customer), but verified paid subscription is pending. Bonus deferred until manual payment confirmation.`
+        );
       }
     } catch (bonusErr) {
-      console.warn("[ClientService] Stage 5 wallet bonus crediting error:", bonusErr);
+      console.warn("[ClientService] Stage 5 wallet bonus check warning:", bonusErr);
     }
   }
 
@@ -2087,44 +2397,362 @@ export async function extendClientDemo(
   return data as Client;
 }
 
-export async function convertClientToPaid(
-  clientId: string,
-  planId = "standard_monthly",
-  actorName = "Admin",
-): Promise<Client | null> {
-  const now = new Date().toISOString();
+export interface ManualSubscriptionPaymentInput {
+  amount: number;
+  paymentMode: SubscriptionPayment["payment_mode"];
+  transactionReference: string;
+  notes?: string;
+  paymentDate?: string;
+  couponCode?: string | null;
+  receivedBy?: string | null;
+  screenshotPath?: string | null;
+  isRenewal?: boolean;
+  pendingPaymentId?: string | null;
+}
 
+export async function fetchSubscriptionPayments(clientId?: string): Promise<SubscriptionPayment[]> {
+  try {
+    let query = supabase
+      .from("subscription_payments")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (clientId) {
+      query = query.eq("client_id", clientId);
+    }
+
+    const { data, error } = await query;
+    if (!error && data) {
+      return data as SubscriptionPayment[];
+    }
+  } catch (err) {
+    console.warn("[SubscriptionPayments] fetch exception:", err);
+  }
+  return [];
+}
+
+export async function fetchSubscriptionCoupons(): Promise<SubscriptionCoupon[]> {
+  try {
+    const { data, error } = await supabase
+      .from("subscription_coupons")
+      .select("*")
+      .order("created_at", { ascending: false });
+    if (!error && data) {
+      return data as SubscriptionCoupon[];
+    }
+  } catch (err) {
+    console.warn("[Coupons] fetch exception:", err);
+  }
+  return [];
+}
+
+export async function fetchCouponRedemptions(clientId?: string): Promise<SubscriptionCouponRedemption[]> {
+  try {
+    let query = supabase
+      .from("subscription_coupon_redemptions")
+      .select("*")
+      .order("redeemed_at", { ascending: false });
+    if (clientId) {
+      query = query.eq("client_id", clientId);
+    }
+    const { data, error } = await query;
+    if (!error && data) {
+      return data as SubscriptionCouponRedemption[];
+    }
+  } catch (err) {
+    console.warn("[CouponRedemptions] fetch exception:", err);
+  }
+  return [];
+}
+
+export async function createSubscriptionCoupon(input: {
+  code: string;
+  description?: string;
+  discount_type: "percentage" | "fixed";
+  discount_value: number;
+  max_discount_amount?: number | null;
+  min_plan_amount?: number;
+  applicable_plan_ids?: string[];
+  applicable_billing_cycles?: string[];
+  starts_at?: string | null;
+  expires_at?: string | null;
+  max_total_uses?: number | null;
+  max_uses_per_client?: number;
+  created_by?: string;
+}): Promise<SubscriptionCoupon> {
+  const cleanCode = input.code.trim().toUpperCase();
+  if (cleanCode.length < 2) {
+    throw new Error("Coupon code must be at least 2 characters.");
+  }
+  if (input.discount_value <= 0) {
+    throw new Error("Discount value must be greater than zero.");
+  }
+  if (input.discount_type === "percentage" && input.discount_value > 100) {
+    throw new Error("Percentage discount cannot exceed 100%.");
+  }
+
+  const now = new Date().toISOString();
   const { data, error } = await supabase
-    .from("clients")
-    .update({
-      account_status: "active",
-      installation_status: "active_customer",
-      installation_stage_idx: 9,
-      plan_id: planId,
-      paid_subscription_start: now,
+    .from("subscription_coupons")
+    .insert({
+      code: cleanCode,
+      description: input.description?.trim() || null,
+      discount_type: input.discount_type,
+      discount_value: input.discount_value,
+      max_discount_amount: input.max_discount_amount ?? null,
+      min_plan_amount: input.min_plan_amount ?? 0,
+      applicable_plan_ids: input.applicable_plan_ids || [],
+      applicable_billing_cycles: input.applicable_billing_cycles || [],
+      starts_at: input.starts_at || null,
+      expires_at: input.expires_at || null,
+      max_total_uses: input.max_total_uses ?? null,
+      max_uses_per_client: input.max_uses_per_client ?? 1,
+      active: true,
+      created_by: input.created_by || "Super Admin",
+      created_at: now,
       updated_at: now,
     })
-    .eq("id", clientId)
     .select()
     .single();
 
   if (error || !data) {
-    throw new Error(error?.message || "Failed to activate paid subscription.");
+    throw new Error(error?.message || "Failed to create coupon.");
+  }
+  return data as SubscriptionCoupon;
+}
+
+export async function toggleSubscriptionCouponActive(
+  couponId: string,
+  active: boolean
+): Promise<void> {
+  const { error } = await supabase
+    .from("subscription_coupons")
+    .update({ active, updated_at: new Date().toISOString() })
+    .eq("id", couponId);
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function uploadPaymentScreenshot(
+  clientId: string,
+  file: File
+): Promise<string> {
+  const allowed = ["image/png", "image/jpeg", "image/webp", "application/pdf"];
+  if (!allowed.includes(file.type)) {
+    throw new Error("Only PNG, JPEG, WEBP, or PDF files are allowed.");
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    throw new Error("Payment screenshot must be 5 MB or smaller.");
   }
 
-  // Option B: Verified subscription payment unlocks pending commission to available
-  await releaseCommissionOnSubscriptionPayment(clientId, actorName);
+  const ext = file.name.split(".").pop()?.toLowerCase() || "png";
+  const path = `${clientId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const { error } = await supabase.storage
+    .from("payment-screenshots")
+    .upload(path, file, { upsert: false, contentType: file.type });
+
+  if (error) {
+    throw new Error(`Screenshot upload failed: ${error.message}`);
+  }
+  return path;
+}
+
+export async function getPaymentScreenshotSignedUrl(path: string): Promise<string | null> {
+  if (!path) return null;
+  const { data, error } = await supabase.storage
+    .from("payment-screenshots")
+    .createSignedUrl(path, 300);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl;
+}
+
+export async function savePendingSubscriptionPayment(params: {
+  clientId: string;
+  planId: string;
+  paymentMethod: "phonepe_upi" | "cash";
+  paidAmount: number;
+  transactionReference?: string | null;
+  paymentDate: string;
+  couponCode?: string | null;
+  receivedBy?: string | null;
+  paymentNotes?: string | null;
+  paymentScreenshotPath?: string | null;
+  isRenewal?: boolean;
+  actorName?: string;
+}): Promise<{ paymentId: string; paymentReference?: string }> {
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+    "fn_admin_save_pending_subscription_payment",
+    {
+      p_client_id: params.clientId,
+      p_plan_id: params.planId,
+      p_payment_method: params.paymentMethod,
+      p_paid_amount: params.paidAmount,
+      p_transaction_reference: params.transactionReference?.trim() || null,
+      p_payment_date: params.paymentDate,
+      p_coupon_code: params.couponCode?.trim().toUpperCase() || null,
+      p_received_by: params.receivedBy?.trim() || null,
+      p_payment_notes: params.paymentNotes?.trim() || null,
+      p_payment_screenshot_path: params.paymentScreenshotPath || null,
+      p_is_renewal: Boolean(params.isRenewal),
+    }
+  );
+
+  if (rpcErr) {
+    throw new Error(rpcErr.message);
+  }
+  if (!rpcRes?.success) {
+    throw new Error(rpcRes?.error || "Failed to save pending payment.");
+  }
+
+  await logAuditEvent({
+    actor_name: params.actorName || "Super Admin",
+    actor_role: "Main Admin",
+    action: `Saved Pending Subscription Payment for ${params.clientId} (${params.paymentMethod}, ₹${params.paidAmount})`,
+    entity_type: "subscription_payment",
+    entity_id: params.clientId,
+    new_value: rpcRes,
+  });
+
+  return {
+    paymentId: rpcRes.payment_id,
+    paymentReference: rpcRes.payment_reference,
+  };
+}
+
+export async function rejectSubscriptionPayment(
+  paymentId: string,
+  reason: string,
+  actorName = "Super Admin"
+): Promise<void> {
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+    "fn_admin_reject_subscription_payment",
+    {
+      p_payment_id: paymentId,
+      p_reason: reason.trim() || null,
+    }
+  );
+  if (rpcErr) {
+    throw new Error(rpcErr.message);
+  }
+  if (!rpcRes?.success) {
+    throw new Error(rpcRes?.error || "Failed to reject payment.");
+  }
 
   await logAuditEvent({
     actor_name: actorName,
     actor_role: "Main Admin",
-    action: `Converted Client ${clientId} to Paid Subscriber (Plan: ${planId})`,
+    action: `Rejected Pending Subscription Payment ${paymentId}`,
+    entity_type: "subscription_payment",
+    entity_id: paymentId,
+    new_value: { reason },
+  });
+}
+
+export async function confirmPaidSubscription(params: {
+  clientId: string;
+  planId: string;
+  paymentMethod: "phonepe_upi" | "cash";
+  paidAmount: number;
+  transactionReference?: string | null;
+  paymentDate: string;
+  couponCode?: string | null;
+  receivedBy?: string | null;
+  paymentNotes?: string | null;
+  paymentScreenshotPath?: string | null;
+  verifiedBy?: string;
+  isRenewal?: boolean;
+  pendingPaymentId?: string | null;
+}): Promise<{ client: Client; paymentReference?: string; bonusResult?: any }> {
+  const cleanRef = (params.transactionReference || "").trim();
+  const paidAmount = Number(params.paidAmount ?? 0);
+  if (paidAmount <= 0 || Number.isNaN(paidAmount)) {
+    throw new Error("Actual amount received must be greater than ₹0.");
+  }
+  if (params.paymentMethod === "phonepe_upi" && cleanRef.length < 3) {
+    throw new Error("UPI Transaction ID / UTR Number (minimum 3 characters) is required for PhonePe – Online UPI.");
+  }
+
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+    "fn_admin_confirm_paid_subscription",
+    {
+      p_client_id: params.clientId,
+      p_plan_id: params.planId,
+      p_payment_method: params.paymentMethod,
+      p_paid_amount: paidAmount,
+      p_transaction_reference: cleanRef || null,
+      p_payment_date: params.paymentDate,
+      p_coupon_code: params.couponCode?.trim().toUpperCase() || null,
+      p_received_by: params.receivedBy?.trim() || null,
+      p_payment_notes: params.paymentNotes?.trim() || null,
+      p_payment_screenshot_path: params.paymentScreenshotPath || null,
+      p_verified_by: params.verifiedBy || "Super Admin",
+      p_is_renewal: Boolean(params.isRenewal),
+      p_pending_payment_id: params.pendingPaymentId || null,
+    }
+  );
+
+  if (rpcErr) {
+    throw new Error(rpcErr.message);
+  }
+  if (!rpcRes?.success) {
+    throw new Error(rpcRes?.error || "Failed to verify payment and activate subscription.");
+  }
+
+  const { data: updatedRow, error: refetchErr } = await supabase
+    .from("clients")
+    .select("*")
+    .eq("id", params.clientId)
+    .single();
+  if (refetchErr || !updatedRow) {
+    throw new Error(refetchErr?.message || "Payment verified, but failed to reload client record.");
+  }
+
+  await logAuditEvent({
+    actor_name: params.verifiedBy || "Super Admin",
+    actor_role: "Main Admin",
+    action: `${params.isRenewal ? "Verified Renewal Payment" : "Verified Initial Payment & Activated"} Client ${params.clientId} (Plan: ${params.planId}, ₹${paidAmount}, Method: ${params.paymentMethod})`,
     entity_type: "client",
-    entity_id: clientId,
-    new_value: { plan_id: planId, account_status: "active" },
+    entity_id: params.clientId,
+    new_value: rpcRes,
   });
 
-  return data as Client;
+  return {
+    client: updatedRow as Client,
+    paymentReference: rpcRes.payment_reference,
+    bonusResult: rpcRes.bonus_result,
+  };
+}
+
+export async function convertClientToPaid(
+  clientId: string,
+  planId = "standard_monthly",
+  actorName = "Admin",
+  payment?: ManualSubscriptionPaymentInput,
+): Promise<Client | null> {
+  if (!planId || planId === "free") {
+    throw new Error("Free or ₹0 plans cannot be converted as paid subscriptions.");
+  }
+
+  const method: "phonepe_upi" | "cash" =
+    payment?.paymentMode === "cash" ? "cash" : "phonepe_upi";
+
+  const res = await confirmPaidSubscription({
+    clientId,
+    planId,
+    paymentMethod: method,
+    paidAmount: Number(payment?.amount ?? 0),
+    transactionReference: payment?.transactionReference || null,
+    paymentDate: payment?.paymentDate || new Date().toISOString(),
+    couponCode: payment?.couponCode || null,
+    receivedBy: payment?.receivedBy || null,
+    paymentNotes: payment?.notes || null,
+    paymentScreenshotPath: payment?.screenshotPath || null,
+    verifiedBy: actorName,
+    isRenewal: Boolean(payment?.isRenewal),
+    pendingPaymentId: payment?.pendingPaymentId || null,
+  });
+  return res.client;
 }
 
 // ============================================================================
@@ -2172,6 +2800,30 @@ export async function fetchCommissions(partnerId?: string): Promise<ReferralComm
     }
   } catch (err) {
     console.warn("[CommissionService] fetchCommissions exception:", err);
+  }
+
+  return [];
+}
+
+export async function fetchPartnerWalletTransactions(
+  partnerId?: string
+): Promise<PartnerWalletTransaction[]> {
+  try {
+    let query = supabase
+      .from("partner_wallet_transactions")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (partnerId) {
+      query = query.eq("partner_id", partnerId);
+    }
+
+    const { data, error } = await query;
+    if (!error && data) {
+      return data as PartnerWalletTransaction[];
+    }
+  } catch (err) {
+    console.warn("[WalletService] fetchPartnerWalletTransactions exception:", err);
   }
 
   return [];
@@ -2417,8 +3069,8 @@ export async function updateWithdrawalStatus(
   actorName = "Admin",
 ): Promise<void> {
   const action = status === "approved" ? "approve" :
-                 status === "processing" ? "processing" :
-                 status === "paid" ? "paid" : "reject";
+    status === "processing" ? "processing" :
+      status === "paid" ? "paid" : "reject";
 
   const { data, error } = await supabase.rpc("fn_admin_process_withdrawal", {
     p_withdrawal_id: withdrawalId,
@@ -2585,22 +3237,33 @@ export async function requestPartnerPasswordReset(
 /**
  * Main Admin fetches all password reset requests (pending + history).
  */
-export async function fetchPasswordResetRequests(): Promise<PartnerPasswordResetRequest[]> {
+export async function fetchPasswordResetRequestsDetailed(): Promise<{
+  requests: PartnerPasswordResetRequest[];
+  error: string | null;
+}> {
   const { data, error } = await supabase
     .from("portal_partner_password_resets")
-    .select("*, referral_partners(name)")
+    .select("*, referral_partners(name, phone)")
     .order("requested_at", { ascending: false });
 
   if (error) {
-    // If table doesn't exist yet prior to migration run, gracefully return empty array
     console.warn("[PasswordResets] Fetch error:", error.message);
-    return [];
+    return { requests: [], error: error.message };
   }
 
-  return (data || []).map((row: any) => ({
-    ...row,
-    partner_name: row.referral_partners?.name || row.partner_id,
-  }));
+  return {
+    requests: (data || []).map((row: any) => ({
+      ...row,
+      partner_name: row.referral_partners?.name || row.partner_id,
+      phone: row.phone || row.referral_partners?.phone,
+    })),
+    error: null,
+  };
+}
+
+export async function fetchPasswordResetRequests(): Promise<PartnerPasswordResetRequest[]> {
+  const res = await fetchPasswordResetRequestsDetailed();
+  return res.requests;
 }
 
 /**

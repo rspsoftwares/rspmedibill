@@ -151,6 +151,12 @@ export type Tenant = {
   features: Features;
   active: boolean;
   createdAt: string;
+  businessTypeId?: "retailer" | "supplier_distributor";
+  productEditionId?: "rsp_medibill" | "rsp_medibill_erp" | "rsp_medibill_entrepreneur";
+  planId?: string;
+  subscriptionStatus?: string;
+  subscriptionExpiresAt?: string;
+  companyId?: string;
 };
 
 export const SUPER_ADMIN = {

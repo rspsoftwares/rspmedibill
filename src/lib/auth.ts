@@ -20,6 +20,11 @@ export type AuthUser = {
   tenantId?: string;
   isMainAdmin?: boolean;
   authUid?: string;   // Supabase Auth UID when logged in via Shop Admin Supabase Auth
+  businessTypeId?: "retailer" | "supplier_distributor";
+  productEditionId?: "rsp_medibill" | "rsp_medibill_erp" | "rsp_medibill_entrepreneur";
+  supplierRole?: "supplier_owner" | "branch_manager" | "accountant" | "staff";
+  companyId?: string;
+  branchId?: string;
 };
 
 const KEY = "rsp_auth_user";
@@ -88,6 +93,9 @@ export async function login(usernameOrPhone: string, password: string, remember:
           store: tenant.name,
           tenantId: tenant.id,
           isMainAdmin: tenant.storeKey === LEGACY_STORE_KEY,
+          businessTypeId: tenant.businessTypeId,
+          productEditionId: tenant.productEditionId,
+          companyId: tenant.companyId,
         };
         return commit(authUser, remember);
       }
@@ -106,6 +114,9 @@ export async function login(usernameOrPhone: string, password: string, remember:
       return commit({
         id: "ADMIN", phone: t.admin.phone, name: t.admin.name,
         role: "Admin", store: t.name, tenantId: t.id, isMainAdmin: t.id === "T001" || t.storeKey === LEGACY_STORE_KEY,
+        businessTypeId: t.businessTypeId,
+        productEditionId: t.productEditionId,
+        companyId: t.companyId,
       }, remember);
     }
 
@@ -117,6 +128,9 @@ export async function login(usernameOrPhone: string, password: string, remember:
       return commit({
         id: match.id, phone: match.phone, name: match.name,
         role: normalizeRole(match.role), store: t.name, tenantId: t.id,
+        businessTypeId: t.businessTypeId,
+        productEditionId: t.productEditionId,
+        companyId: t.companyId,
       }, remember);
     }
   }

@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Receipt, ShoppingCart, PackageSearch, Pill, Users, Truck,
   UserCog, BarChart3, Settings, DatabaseBackup, LogOut, FileSpreadsheet,
   Layers, Percent, ShieldCheck, History, Wallet, RotateCcw, SlidersHorizontal,
-  ScanBarcode, QrCode, CreditCard, ClipboardCheck, ChevronDown, ChevronUp, HelpCircle,
+  ScanBarcode, QrCode, CreditCard, ClipboardCheck, ClipboardList, ChevronDown, ChevronUp, HelpCircle,
   Search, Printer,
 } from "lucide-react";
 import { useState, useEffect } from "react";
@@ -114,6 +114,7 @@ export const NAV_GROUPS: NavGroup[] = [
 export const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, cap: "dashboard" as const, feat: "dashboard" as const },
   { to: "/", label: "Billing / POS", icon: Receipt, highlight: true, f2: true, cap: "billing" as const, feat: "billing" as const },
+  { to: "/reception-desk", label: "Reception Desk", icon: ClipboardList, cap: "billing" as const, feat: "billing" as const },
   ...NAV_GROUPS.flatMap((g) => g.items.filter((i) => i.to)).map((i) => ({
     to: i.to!,
     label: i.label,
@@ -209,6 +210,7 @@ export function SidebarNav({ onNavigate, collapsed }: { onNavigate?: () => void;
   const canBilling = CAN[role]?.billing && features?.billing !== false;
   const isDashboardActive = path === "/dashboard";
   const isBillingActive = path === "/";
+  const isReceptionActive = path === "/reception-desk";
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -306,6 +308,47 @@ export function SidebarNav({ onNavigate, collapsed }: { onNavigate?: () => void;
                 >
                   F2
                 </span>
+              </Link>
+            )}
+          </div>
+        )}
+
+        {/* 2b. Reception Desk (Immediately below Billing / POS) */}
+        {canBilling && (
+          <div className="mb-2">
+            {collapsed ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Link
+                    to="/reception-desk"
+                    onClick={onNavigate}
+                    className={cn(
+                      "flex items-center justify-center rounded-xl p-2.5 text-xs font-semibold select-none transition-all outline-none",
+                      isReceptionActive
+                        ? "bg-[#00A86B] text-white shadow-xs"
+                        : "text-slate-700 hover:bg-slate-200/60 hover:text-slate-900"
+                    )}
+                  >
+                    <ClipboardList className={cn("h-4 w-4 shrink-0", isReceptionActive ? "text-white" : "text-slate-600")} />
+                  </Link>
+                </TooltipTrigger>
+                <TooltipContent side="right" sideOffset={10} className="bg-slate-900 text-white font-medium text-xs">
+                  Reception Desk
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <Link
+                to="/reception-desk"
+                onClick={onNavigate}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold select-none transition-all outline-none",
+                  isReceptionActive
+                    ? "bg-[#00A86B] text-white shadow-xs"
+                    : "text-slate-700 hover:bg-slate-200/60 hover:text-slate-900"
+                )}
+              >
+                <ClipboardList className={cn("h-4 w-4 shrink-0", isReceptionActive ? "text-white" : "text-slate-600")} />
+                <span className="truncate">Reception Desk</span>
               </Link>
             )}
           </div>

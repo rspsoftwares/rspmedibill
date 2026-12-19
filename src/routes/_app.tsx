@@ -21,6 +21,9 @@ export const Route = createFileRoute("/_app")({
       if (!user) {
         throw redirect({ to: "/login" });
       }
+      if (user.productEditionId === "rsp_medibill_erp") {
+        throw redirect({ to: "/supplier/dashboard" });
+      }
     }
   },
   component: AppLayout,

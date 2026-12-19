@@ -92,7 +92,6 @@ export function AdminSidebar({
       group: "OVERVIEW",
       items: [
         { id: "dashboard" as AdminTabKey, label: "Dashboard", icon: LayoutDashboard },
-        { id: "reports" as AdminTabKey, label: "Reports & Analytics", icon: BarChart3 },
       ],
     },
     {
@@ -103,7 +102,7 @@ export function AdminSidebar({
           id: "demos" as AdminTabKey,
           label: "Demo Requests",
           icon: Clock,
-          badge: counts.pendingDemos ?? 2,
+          badge: counts.pendingDemos,
           badgeColor: "bg-[#EF4444] text-white",
         },
         { id: "installations" as AdminTabKey, label: "Installations (1-5)", icon: Wrench },
@@ -113,6 +112,7 @@ export function AdminSidebar({
     {
       group: "PARTNER MANAGEMENT",
       items: [
+        { id: "partners" as AdminTabKey, label: "Referral Partners", icon: Users2, badge: counts.partners },
         {
           id: "leads" as AdminTabKey,
           label: "Partner Leads",
@@ -120,7 +120,6 @@ export function AdminSidebar({
           badge: counts.newLeads,
           badgeColor: "bg-[#08A66A] text-white",
         },
-        { id: "partners" as AdminTabKey, label: "Referral Partners", icon: Users2, badge: counts.partners },
         {
           id: "password_resets" as AdminTabKey,
           label: "Password Resets",
@@ -132,15 +131,15 @@ export function AdminSidebar({
           id: "commissions" as AdminTabKey,
           label: "Referral Commissions",
           icon: Percent,
-          badge: counts.pendingCommissions ?? 1,
+          badge: counts.pendingCommissions,
           badgeColor: "bg-[#08A66A] text-white",
         },
         {
           id: "withdrawals" as AdminTabKey,
           label: "Withdrawal Requests",
           icon: Banknote,
-          badge: counts.pendingWithdrawals ?? 0,
-          badgeColor: "bg-slate-700 text-slate-300",
+          badge: counts.pendingWithdrawals,
+          badgeColor: "bg-slate-700 text-slate-200",
         },
         { id: "locations" as AdminTabKey, label: "Working Locations", icon: MapPin },
       ],
@@ -157,7 +156,13 @@ export function AdminSidebar({
       ],
     },
     {
-      group: "SETTINGS & CONFIGURATION",
+      group: "ANALYTICS",
+      items: [
+        { id: "reports" as AdminTabKey, label: "Reports & Analytics", icon: BarChart3 },
+      ],
+    },
+    {
+      group: "SYSTEM ADMIN",
       items: [
         { id: "plans" as AdminTabKey, label: "Plans & Pricing", icon: Tag },
         { id: "settings" as AdminTabKey, label: "Referral Settings", icon: Sliders },
@@ -166,14 +171,9 @@ export function AdminSidebar({
           id: "notifications" as AdminTabKey,
           label: "Notifications",
           icon: Bell,
-          badge: counts.notifications ?? 2,
+          badge: counts.notifications,
           badgeColor: "bg-[#EF4444] text-white",
         },
-      ],
-    },
-    {
-      group: "SYSTEM & AUDIT",
-      items: [
         { id: "audit" as AdminTabKey, label: "Audit Logs", icon: ShieldCheck },
         { id: "admin_settings" as AdminTabKey, label: "Admin Settings", icon: Settings },
       ],

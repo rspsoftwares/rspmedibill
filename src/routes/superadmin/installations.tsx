@@ -13,7 +13,29 @@ export const Route = createFileRoute("/superadmin/installations")({
 });
 
 function InstallationsPage() {
-  const { clients, loadAllData } = useSuperAdminData();
+  const {
+    clients,
+    commissions,
+    walletTransactions,
+    subscriptionPayments,
+    coupons,
+    couponRedemptions,
+    plans,
+    partners,
+    loadAllData,
+  } = useSuperAdminData();
 
-  return <InstallationsTab clients={clients} onRefresh={loadAllData} />;
+  return (
+    <InstallationsTab
+      clients={clients}
+      commissions={commissions}
+      walletTransactions={walletTransactions}
+      subscriptionPayments={subscriptionPayments}
+      coupons={coupons}
+      couponRedemptions={couponRedemptions}
+      plans={plans}
+      partners={partners}
+      onRefresh={loadAllData}
+    />
+  );
 }

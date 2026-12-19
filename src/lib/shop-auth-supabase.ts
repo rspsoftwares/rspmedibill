@@ -40,6 +40,9 @@ export interface ShopAdminSession {
     admin_name: string;
     role: string;
     must_change_password: boolean;
+    business_type_id?: string;
+    product_edition_id?: string;
+    company_id?: string;
   };
 }
 

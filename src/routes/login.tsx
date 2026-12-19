@@ -12,9 +12,11 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Receipt, ShieldCheck, Zap, Phone, Eye, EyeOff, Layers, Pill, Lock, KeyRound, Loader2, CheckCircle2 } from "lucide-react";
+import { Receipt, ShieldCheck, Zap, Phone, Eye, EyeOff, Layers, Pill, Lock, KeyRound, Loader2, CheckCircle2, Mail } from "lucide-react";
+import { supabase } from "@/lib/supabase";
 import { login, getUser, getOrRestoreSession, type AuthUser, type Role } from "@/lib/auth";
-import { loginSuperAdmin, upsertTenantLocally, seedNewTenantStore, setActiveTenant, type Tenant } from "@/lib/tenant";
+import { loginSuperAdmin, listTenants, upsertTenantLocally, seedNewTenantStore, setActiveTenant, type Tenant } from "@/lib/tenant";
+import { resolveDashboardRouteForEdition, isEditionSelectable, type ProductEditionId, type BusinessTypeId } from "@/lib/editions-plans";
 import { actions, reloadStore } from "@/lib/store";
 import { sb_shopAdminLogin, sb_shopAdminChangePassword, type ShopAdminSession } from "@/lib/shop-auth-supabase";
 import { sb_shopUserLogin, type ShopUserSession } from "@/lib/employee-auth-supabase";
@@ -26,7 +28,10 @@ export const Route = createFileRoute("/login")({
   beforeLoad: async () => {
     if (typeof window !== "undefined") {
       const u = await getOrRestoreSession();
-      if (u) throw redirect({ to: "/" });
+      if (u) {
+        const target = u.productEditionId === "rsp_medibill_erp" ? "/supplier/dashboard" : "/";
+        throw redirect({ to: target });
+      }
     }
   },
   head: () => ({
@@ -58,13 +63,20 @@ function LoginPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [changingPassword, setChangingPassword] = useState(false);
 
+  // Forgot Password Dialog (Supports Supplier Self-Service Reset & Staff Guidance)
+  const [forgotModalOpen, setForgotModalOpen] = useState(false);
+  const [forgotMobile, setForgotMobile] = useState("");
+  const [sendingReset, setSendingReset] = useState(false);
+  const [resetFeedback, setResetFeedback] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
     getOrRestoreSession()
       .then((u) => {
         if (!active) return;
         if (u) {
-          navigate({ to: "/", replace: true });
+          const target = u.productEditionId === "rsp_medibill_erp" ? "/supplier/dashboard" : "/";
+          navigate({ to: target, replace: true });
         } else {
           setCheckingSession(false);
         }
@@ -82,6 +94,18 @@ function LoginPage() {
     const userRole = (user.role as Role) || "Admin";
     const userName = (user as any).name || user.admin_name || "Staff";
     const empId = (user as any).employee_id || (userRole === "Admin" ? "ADMIN" : user.id);
+    const matchedLocalTenant = listTenants().find((t) => t.id === user.tenant_id);
+    const resolvedEdition = ((user as any).product_edition_id ||
+      matchedLocalTenant?.productEditionId ||
+      "rsp_medibill") as ProductEditionId;
+    const resolvedBusinessType = ((user as any).business_type_id ||
+      matchedLocalTenant?.businessTypeId ||
+      (resolvedEdition === "rsp_medibill_erp" ? "supplier_distributor" : "retailer")) as BusinessTypeId;
+
+    if (!isEditionSelectable(resolvedEdition)) {
+      toast.error("This software edition (RSP MediBill Entrepreneur) is not yet available.");
+      return;
+    }
 
     const tenant: Tenant = {
       id: user.tenant_id,
@@ -121,6 +145,8 @@ function LoginPage() {
       },
       active: true,
       createdAt: new Date().toISOString(),
+      businessTypeId: resolvedBusinessType,
+      productEditionId: resolvedEdition,
     };
 
     upsertTenantLocally(tenant);
@@ -137,6 +163,9 @@ function LoginPage() {
       tenantId: user.tenant_id,
       isMainAdmin: false,
       authUid: user.id || undefined,
+      businessTypeId: resolvedBusinessType,
+      productEditionId: resolvedEdition,
+      companyId: (user as any).company_id || matchedLocalTenant?.companyId,
     };
 
     (rememberSession ? localStorage : sessionStorage).setItem("rsp_auth_user", JSON.stringify(authUser));
@@ -149,9 +178,15 @@ function LoginPage() {
     }
 
     actions.logLogin({ id: authUser.id, name: authUser.name });
-    startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => {});
+    if (resolvedEdition === "rsp_medibill") {
+      startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => { });
+    }
     toast.success(`Welcome, ${authUser.name} · ${authUser.role} (${authUser.store})`);
-    navigate({ to: "/" });
+    if (resolvedEdition === "rsp_medibill_erp") {
+      navigate({ to: "/supplier/dashboard" });
+    } else {
+      navigate({ to: "/" });
+    }
   };
 
   const handleChangePasswordSubmit = async (e: React.FormEvent) => {
@@ -187,24 +222,24 @@ function LoginPage() {
 
       const syncedSession = res.session
         ? {
-            ...res.session,
-            user: {
-              ...pendingSession.user,
-              ...res.session.user,
-              phone: res.session.user.phone || pendingSession.user.phone,
-              tenant_id: res.session.user.tenant_id || pendingSession.user.tenant_id,
-              store_name: res.session.user.store_name || pendingSession.user.store_name,
-              admin_name: res.session.user.admin_name || pendingSession.user.admin_name,
-              must_change_password: false,
-            },
-          }
+          ...res.session,
+          user: {
+            ...pendingSession.user,
+            ...res.session.user,
+            phone: res.session.user.phone || pendingSession.user.phone,
+            tenant_id: res.session.user.tenant_id || pendingSession.user.tenant_id,
+            store_name: res.session.user.store_name || pendingSession.user.store_name,
+            admin_name: res.session.user.admin_name || pendingSession.user.admin_name,
+            must_change_password: false,
+          },
+        }
         : {
-            ...pendingSession,
-            user: {
-              ...pendingSession.user,
-              must_change_password: false,
-            },
-          };
+          ...pendingSession,
+          user: {
+            ...pendingSession.user,
+            must_change_password: false,
+          },
+        };
 
       toast.success("Password changed successfully! Opening your shop...");
       setShowChangePasswordModal(false);
@@ -266,14 +301,26 @@ function LoginPage() {
         }
       }
 
-      // 2. Fall back to local store / employee login
+      // 2. Fall back to local store / employee login (and dynamically provisioned ERP / Supplier logins)
       const u = await login(phone, password, remember);
       setLoading(false);
       if (u) {
+        const matchedTenant = listTenants().find((t) => t.id === u.tenantId);
+        const editionId = u.productEditionId || matchedTenant?.productEditionId || "rsp_medibill";
+        if (!isEditionSelectable(editionId)) {
+          toast.error("RSP MediBill Entrepreneur Edition is not available yet.");
+          return;
+        }
         actions.logLogin({ id: u.id, name: u.name });
-        startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => {});
+        if (editionId === "rsp_medibill") {
+          startOrResumeCatalogueSync({ reason: "login", force: true }).catch(() => { });
+        }
         toast.success(`Welcome, ${u.name} · ${u.role}`);
-        navigate({ to: "/" });
+        if (editionId === "rsp_medibill_erp") {
+          navigate({ to: "/supplier/dashboard" });
+        } else {
+          navigate({ to: "/" });
+        }
       } else {
         toast.error("Invalid phone number or password");
       }
@@ -417,7 +464,11 @@ function LoginPage() {
                 <button
                   type="button"
                   className="text-emerald-600 hover:underline font-medium cursor-pointer"
-                  onClick={() => toast("Ask your business admin to reset your password.")}
+                  onClick={() => {
+                    setForgotMobile(phone.replace(/\D/g, "").slice(-10));
+                    setResetFeedback(null);
+                    setForgotModalOpen(true);
+                  }}
                 >
                   Forgot password?
                 </button>
@@ -441,7 +492,7 @@ function LoginPage() {
       </div>
 
       {/* 3. Mandatory First-Login Password Change Modal */}
-      <Dialog open={showChangePasswordModal} onOpenChange={() => {}}>
+      <Dialog open={showChangePasswordModal} onOpenChange={() => { }}>
         <DialogContent className="max-w-md p-6 bg-white rounded-2xl shadow-2xl border border-slate-200">
           <DialogHeader>
             <div className="h-12 w-12 rounded-2xl bg-emerald-50 text-[#00A86B] flex items-center justify-center mb-3">
@@ -529,6 +580,70 @@ function LoginPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* 4. Password Reset Dialog (Supplier Self-Service & Shop Staff Guidance) */}
+      <Dialog open={forgotModalOpen} onOpenChange={setForgotModalOpen}>
+        <DialogContent className="max-w-md p-6 bg-white rounded-2xl shadow-2xl border border-slate-200">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Mail className="h-4.5 w-4.5 text-[#003B6F]" />
+              Reset Account Password
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              Supplier ERP owners can request an activation/reset link to their registered email.
+              Retail pharmacy staff should contact their shop administrator or Super Admin.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1 text-xs">
+            <div className="space-y-1">
+              <Label className="text-xs font-semibold">Registered 10-Digit Mobile Number</Label>
+              <Input
+                value={forgotMobile}
+                onChange={(e) => setForgotMobile(e.target.value.replace(/\D/g, "").slice(0, 10))}
+                placeholder="e.g. 9876543210"
+                className="h-9 text-xs font-mono"
+              />
+            </div>
+
+            {resetFeedback && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px]">
+                {resetFeedback}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" size="sm" onClick={() => setForgotModalOpen(false)}>
+              Close
+            </Button>
+            <Button
+              size="sm"
+              disabled={sendingReset || forgotMobile.length !== 10}
+              onClick={async () => {
+                setSendingReset(true);
+                try {
+                  const appOrigin = typeof window !== "undefined" ? window.location.origin : "";
+                  const { data } = await supabase.functions.invoke("supplier-onboarding-invite", {
+                    body: { action: "request_reset", mobile: forgotMobile, app_origin: appOrigin },
+                  });
+                  setResetFeedback(
+                    (data as any)?.message ||
+                    "If a registered Supplier ERP email exists for this mobile number, a reset link has been sent."
+                  );
+                } catch {
+                  setResetFeedback("If an eligible email is registered, a password reset link has been sent.");
+                } finally {
+                  setSendingReset(false);
+                }
+              }}
+              className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs"
+            >
+              {sendingReset ? "Sending..." : "Send Supplier Reset Link"}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

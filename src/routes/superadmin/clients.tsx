@@ -13,12 +13,25 @@ export const Route = createFileRoute("/superadmin/clients")({
 });
 
 function ClientsPage() {
-  const { clients, partners, loadAllData, onOpenAddClient } = useSuperAdminData();
+  const {
+    clients,
+    partners,
+    plans,
+    subscriptionPayments,
+    coupons,
+    couponRedemptions,
+    loadAllData,
+    onOpenAddClient,
+  } = useSuperAdminData();
 
   return (
     <ClientsTab
       clients={clients}
       partners={partners}
+      plans={plans}
+      subscriptionPayments={subscriptionPayments}
+      coupons={coupons}
+      couponRedemptions={couponRedemptions}
       onRefresh={loadAllData}
       onOpenAddClient={onOpenAddClient}
     />

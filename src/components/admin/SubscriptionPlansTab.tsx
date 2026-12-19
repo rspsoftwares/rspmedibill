@@ -41,6 +41,12 @@ import {
   updateSubscriptionPlan,
   toggleSubscriptionPlanStatus,
 } from "@/lib/admin-partner-supabase";
+import {
+  SUBSCRIPTION_TIER_PRESETS,
+  DEFAULT_ENTITLEMENTS,
+  type SubscriptionTier,
+  type SubscriptionFeatureEntitlements,
+} from "@/lib/editions-plans";
 import { toast } from "sonner";
 
 interface SubscriptionPlansTabProps {
@@ -63,12 +69,19 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
   // Form state for Create / Edit
   const [planId, setPlanId] = useState("");
   const [name, setName] = useState("");
+  const [tier, setTier] = useState<SubscriptionTier>("standard");
+  const [productEditionId, setProductEditionId] = useState<string>("all");
   const [price, setPrice] = useState<number | "">("");
   const [originalPrice, setOriginalPrice] = useState<number | "">("");
   const [discountPercent, setDiscountPercent] = useState<number | "">("");
   const [billingCycle, setBillingCycle] = useState<"monthly" | "yearly" | "custom">("monthly");
   const [durationDays, setDurationDays] = useState<number | "">(30);
   const [durationText, setDurationText] = useState("30 Days");
+  const [maxUsers, setMaxUsers] = useState<number | "">(10);
+  const [maxBranches, setMaxBranches] = useState<number | "">(2);
+  const [trialDays, setTrialDays] = useState<number | "">(7);
+  const [storageLimitMb, setStorageLimitMb] = useState<number | "">(2048);
+  const [entitlements, setEntitlements] = useState<SubscriptionFeatureEntitlements>({ ...DEFAULT_ENTITLEMENTS });
   const [defaultPartnerBonus, setDefaultPartnerBonus] = useState<number | "">(1000);
   const [description, setDescription] = useState("");
   const [isActive, setIsActive] = useState(true);
@@ -95,16 +108,39 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
     return matchesSearch && matchesCycle && matchesStatus;
   });
 
+  const applyTierPreset = (nextTier: SubscriptionTier) => {
+    setTier(nextTier);
+    const preset = SUBSCRIPTION_TIER_PRESETS[nextTier];
+    setPrice(preset.defaultPrice);
+    setBillingCycle(preset.billingCycle);
+    setDurationDays(preset.durationDays);
+    setDurationText(`${preset.durationDays} Days`);
+    setMaxUsers(preset.maxUsers);
+    setMaxBranches(preset.maxBranches);
+    setTrialDays(preset.trialDays);
+    setStorageLimitMb(preset.storageLimitMb);
+    setDefaultPartnerBonus(preset.defaultPartnerBonus);
+    setEntitlements({ ...preset.entitlements });
+    if (!description) setDescription(preset.description);
+  };
+
   // Open Create Modal
   const handleOpenCreateModal = () => {
     setPlanId("");
     setName("");
-    setPrice("");
+    setTier("standard");
+    setProductEditionId("all");
+    setPrice(999);
     setOriginalPrice("");
     setDiscountPercent("");
     setBillingCycle("monthly");
     setDurationDays(30);
     setDurationText("30 Days");
+    setMaxUsers(10);
+    setMaxBranches(2);
+    setTrialDays(7);
+    setStorageLimitMb(2048);
+    setEntitlements({ ...DEFAULT_ENTITLEMENTS });
     setDefaultPartnerBonus(1000);
     setDescription("");
     setIsActive(true);
@@ -156,12 +192,19 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
     setSelectedPlan(p);
     setPlanId(p.id);
     setName(p.name);
+    setTier((p.tier as SubscriptionTier) || "standard");
+    setProductEditionId(p.product_edition_id || "all");
     setPrice(p.price);
     setOriginalPrice(p.original_price ?? "");
     setDiscountPercent(p.discount_percent ?? "");
     setBillingCycle(p.billing_cycle || "monthly");
     setDurationDays(p.duration_days ?? (p.billing_cycle === "yearly" ? 365 : 30));
     setDurationText(p.duration_text || (p.billing_cycle === "yearly" ? "365 Days" : "30 Days"));
+    setMaxUsers(p.max_users ?? 10);
+    setMaxBranches(p.max_branches ?? 2);
+    setTrialDays(p.trial_days ?? 7);
+    setStorageLimitMb(p.storage_limit_mb ?? 2048);
+    setEntitlements({ ...DEFAULT_ENTITLEMENTS, ...(p.feature_entitlements || {}) });
     setDefaultPartnerBonus(p.default_partner_bonus);
     setDescription(p.description || "");
     setIsActive(p.active);
@@ -178,7 +221,7 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
     if (!isEdit && plans.some((p) => p.id === planId.trim())) {
       return `Plan with ID "${planId.trim()}" already exists. Please choose a unique ID.`;
     }
-    if (typeof price !== "number" || price <= 0) return "Price must be a valid positive amount in ₹.";
+    if (typeof price !== "number" || price < 0) return "Price cannot be negative.";
     if (typeof defaultPartnerBonus !== "number" || defaultPartnerBonus < 0) {
       return "Partner Referral Commission cannot be negative.";
     }
@@ -202,12 +245,22 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
       await createSubscriptionPlan({
         id: planId.trim(),
         name: name.trim(),
+        tier,
+        product_edition_id:
+          productEditionId === "all"
+            ? null
+            : (productEditionId as "rsp_medibill" | "rsp_medibill_erp"),
         price: Number(price),
         original_price: originalPrice !== "" ? Number(originalPrice) : undefined,
         discount_percent: discountPercent !== "" ? Number(discountPercent) : undefined,
         billing_cycle: billingCycle,
         duration_days: Number(durationDays),
         duration_text: durationText.trim() || `${durationDays} Days`,
+        max_users: Number(maxUsers) || 5,
+        max_branches: Number(maxBranches) || 1,
+        trial_days: Number(trialDays) || 0,
+        storage_limit_mb: Number(storageLimitMb) || 1024,
+        feature_entitlements: entitlements,
         default_partner_bonus: Number(defaultPartnerBonus),
         description: description.trim() || undefined,
         active: isActive,
@@ -234,12 +287,22 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
     try {
       await updateSubscriptionPlan(selectedPlan.id, {
         name: name.trim(),
+        tier,
+        product_edition_id:
+          productEditionId === "all"
+            ? null
+            : (productEditionId as "rsp_medibill" | "rsp_medibill_erp"),
         price: Number(price),
         original_price: originalPrice !== "" ? Number(originalPrice) : undefined,
         discount_percent: discountPercent !== "" ? Number(discountPercent) : undefined,
         billing_cycle: billingCycle,
         duration_days: Number(durationDays),
         duration_text: durationText.trim() || `${durationDays} Days`,
+        max_users: Number(maxUsers) || 5,
+        max_branches: Number(maxBranches) || 1,
+        trial_days: Number(trialDays) || 0,
+        storage_limit_mb: Number(storageLimitMb) || 1024,
+        feature_entitlements: entitlements,
         default_partner_bonus: Number(defaultPartnerBonus),
         description: description.trim() || undefined,
         active: isActive,
@@ -392,9 +455,8 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
           filteredPlans.map((plan) => (
             <Card
               key={plan.id}
-              className={`border transition-all flex flex-col justify-between ${
-                plan.active ? "border-slate-200 hover:border-slate-300 shadow-xs" : "border-slate-200 bg-slate-50/60 opacity-80"
-              }`}
+              className={`border transition-all flex flex-col justify-between ${plan.active ? "border-slate-200 hover:border-slate-300 shadow-xs" : "border-slate-200 bg-slate-50/60 opacity-80"
+                }`}
             >
               <CardHeader className="pb-3 border-b border-slate-100">
                 <div className="flex items-start justify-between gap-2">
@@ -471,11 +533,10 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
                     variant={plan.active ? "ghost" : "outline"}
                     size="sm"
                     onClick={() => handleToggleStatus(plan)}
-                    className={`text-xs h-8 ${
-                      plan.active
+                    className={`text-xs h-8 ${plan.active
                         ? "text-rose-600 hover:bg-rose-50 hover:text-rose-700"
                         : "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
-                    }`}
+                      }`}
                   >
                     {plan.active ? "Deactivate" : "Activate"}
                   </Button>
@@ -499,6 +560,80 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
           </DialogHeader>
 
           <form onSubmit={handleCreateSubmit} className="space-y-3.5 py-1">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Plan Tier Preset *</Label>
+                <Select value={tier} onValueChange={(v) => applyTierPreset(v as SubscriptionTier)}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="free">Free</SelectItem>
+                    <SelectItem value="basic">Basic</SelectItem>
+                    <SelectItem value="standard">Standard</SelectItem>
+                    <SelectItem value="premium">Premium</SelectItem>
+                    <SelectItem value="enterprise">Enterprise</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Compatible Software Edition</Label>
+                <Select value={productEditionId} onValueChange={setProductEditionId}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Active Editions</SelectItem>
+                    <SelectItem value="rsp_medibill">RSP MediBill (Retailer)</SelectItem>
+                    <SelectItem value="rsp_medibill_erp">RSP MediBill ERP (Supplier)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Users</Label>
+                <Input type="number" min={1} value={maxUsers} onChange={(e) => setMaxUsers(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Branches</Label>
+                <Input type="number" min={1} value={maxBranches} onChange={(e) => setMaxBranches(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Trial Days</Label>
+                <Input type="number" min={0} value={trialDays} onChange={(e) => setTrialDays(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Storage (MB)</Label>
+                <Input type="number" min={0} value={storageLimitMb} onChange={(e) => setStorageLimitMb(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+            </div>
+
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-700">Feature Access Controls</div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                {([
+                  ["multiBranch", "Multi-Branch Support"],
+                  ["gstReports", "GST & HSN Reports"],
+                  ["advancedReports", "Advanced Analytics"],
+                  ["interBranchTransfer", "Inter-Branch Transfers"],
+                  ["bulkExcelExport", "Excel / PDF Exports"],
+                  ["auditLogs", "Audit Logs"],
+                  ["customBranding", "Custom Branding"],
+                ] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(entitlements[key])}
+                      onChange={(e) => setEntitlements((prev) => ({ ...prev, [key]: e.target.checked }))}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label className="text-xs font-semibold">Plan Name *</Label>
@@ -571,7 +706,7 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
                 <Label className="text-xs font-semibold">Selling Price (₹) *</Label>
                 <Input
                   type="number"
-                  min="1"
+                  min="0"
                   placeholder="e.g. 2499"
                   value={price}
                   onChange={(e) => handlePriceChange(e.target.value ? Number(e.target.value) : "")}
@@ -661,6 +796,130 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
           <form onSubmit={handleEditSubmit} className="space-y-3.5 py-1">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
+                <Label className="text-xs font-semibold">Plan Tier Preset *</Label>
+                <Select value={tier} onValueChange={(v) => applyTierPreset(v as SubscriptionTier)}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="free">Free</SelectItem>
+                    <SelectItem value="basic">Basic</SelectItem>
+                    <SelectItem value="standard">Standard</SelectItem>
+                    <SelectItem value="premium">Premium</SelectItem>
+                    <SelectItem value="enterprise">Enterprise</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Compatible Software Edition</Label>
+                <Select value={productEditionId} onValueChange={setProductEditionId}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Active Editions</SelectItem>
+                    <SelectItem value="rsp_medibill">RSP MediBill (Retailer)</SelectItem>
+                    <SelectItem value="rsp_medibill_erp">RSP MediBill ERP (Supplier)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Users</Label>
+                <Input type="number" min={1} value={maxUsers} onChange={(e) => setMaxUsers(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Branches</Label>
+                <Input type="number" min={1} value={maxBranches} onChange={(e) => setMaxBranches(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Trial Days</Label>
+                <Input type="number" min={0} value={trialDays} onChange={(e) => setTrialDays(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Storage (MB)</Label>
+                <Input type="number" min={0} value={storageLimitMb} onChange={(e) => setStorageLimitMb(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+            </div>
+
+            <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-200 space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-700">Feature Access Controls</div>
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                {([
+                  ["multiBranch", "Multi-Branch Support"],
+                  ["gstReports", "GST & HSN Reports"],
+                  ["advancedReports", "Advanced Analytics"],
+                  ["interBranchTransfer", "Inter-Branch Transfers"],
+                  ["bulkExcelExport", "Excel / PDF Exports"],
+                  ["auditLogs", "Audit Logs"],
+                  ["customBranding", "Custom Branding"],
+                ] as const).map(([key, label]) => (
+                  <label key={key} className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(entitlements[key])}
+                      onChange={(e) => setEntitlements((prev) => ({ ...prev, [key]: e.target.checked }))}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Plan Tier</Label>
+                <Select value={tier} onValueChange={(v) => setTier(v as SubscriptionTier)}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="free">Free</SelectItem>
+                    <SelectItem value="basic">Basic</SelectItem>
+                    <SelectItem value="standard">Standard</SelectItem>
+                    <SelectItem value="premium">Premium</SelectItem>
+                    <SelectItem value="enterprise">Enterprise</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold">Compatible Software Edition</Label>
+                <Select value={productEditionId} onValueChange={setProductEditionId}>
+                  <SelectTrigger className="text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Active Editions</SelectItem>
+                    <SelectItem value="rsp_medibill">RSP MediBill (Retailer)</SelectItem>
+                    <SelectItem value="rsp_medibill_erp">RSP MediBill ERP (Supplier)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Users</Label>
+                <Input type="number" min={1} value={maxUsers} onChange={(e) => setMaxUsers(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Max Branches</Label>
+                <Input type="number" min={1} value={maxBranches} onChange={(e) => setMaxBranches(e.target.value ? Number(e.target.value) : "")} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Trial Days</Label>
+                <Input type="number" min={0} value={trialDays} onChange={(e) => setTrialDays(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-[11px] font-semibold">Storage (MB)</Label>
+                <Input type="number" min={0} value={storageLimitMb} onChange={(e) => setStorageLimitMb(e.target.value ? Number(e.target.value) : 0)} className="text-xs" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
                 <Label className="text-xs font-semibold">Plan Name *</Label>
                 <Input
                   value={name}
@@ -722,7 +981,7 @@ export function SubscriptionPlansTab({ plans, onRefresh }: SubscriptionPlansTabP
                 <Label className="text-xs font-semibold">Selling Price (₹) *</Label>
                 <Input
                   type="number"
-                  min="1"
+                  min="0"
                   value={price}
                   onChange={(e) => handlePriceChange(e.target.value ? Number(e.target.value) : "")}
                   className="text-xs font-semibold text-[#003B6F]"

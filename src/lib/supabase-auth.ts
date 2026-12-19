@@ -192,46 +192,74 @@ export async function partnerSignIn(
 
     if (!clean.includes("@")) {
       // Partner ID (RPxxxx) or phone number provided.
-      // Resolve registered email securely via server-side Edge Function.
+      // 1A. Primary: rate-limited SQL RPC (normalized phone / case-insensitive Partner ID)
+      let resolvedEmail: string | null = null;
       try {
-        const { data: lookupData, error: lookupErr } = await supabase.functions.invoke(
-          "partner-lookup-email",
-          {
-            body: { identifier: clean },
-          }
+        const { data: rpcLookup, error: rpcErr } = await supabase.rpc(
+          "fn_resolve_partner_login_identifier",
+          { p_identifier: clean }
         );
-
-        if (lookupErr) {
-          let errorMsg = lookupErr.message;
-          const response = (lookupErr as any).context as Response | undefined;
-          if (response) {
-            try {
-              const bodyJson = await response.clone().json().catch(() => null);
-              if (bodyJson?.error) errorMsg = bodyJson.error;
-            } catch {
-              // fallback to lookupErr.message
-            }
+        if (!rpcErr && rpcLookup && typeof rpcLookup === "object") {
+          if ((rpcLookup as any).found && (rpcLookup as any).email) {
+            resolvedEmail = String((rpcLookup as any).email).toLowerCase();
+          } else if ((rpcLookup as any).status && (rpcLookup as any).error) {
+            return { success: false, error: (rpcLookup as any).error };
           }
+        }
+      } catch {
+        // Ignore if Migration 039 is not yet applied remotely; fall back to Edge Function
+      }
+
+      // 1B. Fallback: server-side Edge Function lookup
+      if (!resolvedEmail) {
+        try {
+          const { data: lookupData, error: lookupErr } = await supabase.functions.invoke(
+            "partner-lookup-email",
+            {
+              body: { identifier: clean },
+            }
+          );
+
+          if (lookupErr) {
+            let errorMsg = lookupErr.message;
+            const response = (lookupErr as any).context as Response | undefined;
+            if (response) {
+              try {
+                const bodyJson = await response.clone().json().catch(() => null);
+                if (bodyJson?.error) errorMsg = bodyJson.error;
+              } catch {
+                // fallback to lookupErr.message
+              }
+            }
+            return {
+              success: false,
+              error: errorMsg || "Unable to resolve partner account. Please sign in using your registered email.",
+            };
+          }
+
+          if (!lookupData?.found || !lookupData.email) {
+            return {
+              success: false,
+              error: lookupData?.error || "No registered partner account found with these credentials.",
+            };
+          }
+
+          resolvedEmail = lookupData.email.toLowerCase();
+        } catch {
           return {
             success: false,
-            error: errorMsg || "Unable to resolve partner account. Please sign in using your registered email.",
+            error: "Identifier lookup failed. Please sign in using your registered email address.",
           };
         }
+      }
 
-        if (!lookupData?.found || !lookupData.email) {
-          return {
-            success: false,
-            error: lookupData?.error || "No registered partner account found with these credentials.",
-          };
-        }
-
-        targetEmail = lookupData.email.toLowerCase();
-      } catch (lookupException: any) {
+      if (!resolvedEmail) {
         return {
           success: false,
-          error: "Identifier lookup failed. Please sign in using your registered email address.",
+          error: "Unable to resolve partner email. Please sign in with your registered email address.",
         };
       }
+      targetEmail = resolvedEmail;
     }
 
     // 2. Authenticate against Supabase Auth FIRST using the resolved email
@@ -247,22 +275,44 @@ export async function partnerSignIn(
       };
     }
 
-    // 3. User is now authenticated. Retrieve partner record using auth_user_id = authenticated user.id
-    // Under RLS (portal_partner_read_own_profile), the authenticated user can query their own record.
-    const { data: partnerRow, error: pErr } = await supabase
-      .from("referral_partners")
-      .select("*")
-      .eq("auth_user_id", authData.user.id)
-      .maybeSingle();
+    // 3. Resolve (and safely self-heal if auth_user_id was NULL) via RPC or direct RLS query
+    let partnerRow: any = null;
+    try {
+      const { data: rpcVerify, error: rpcVerifyErr } = await supabase.rpc("fn_verify_or_link_partner_session");
+      if (!rpcVerifyErr && rpcVerify && typeof rpcVerify === "object") {
+        if ((rpcVerify as any).authenticated && (rpcVerify as any).partner) {
+          partnerRow = (rpcVerify as any).partner;
+        } else if ((rpcVerify as any).error && (rpcVerify as any).diagnostic !== "NO_AUTH_SESSION") {
+          clearPartnerSession();
+          await supabase.auth.signOut();
+          return {
+            success: false,
+            error: (rpcVerify as any).error,
+          };
+        }
+      }
+    } catch {
+      // Fall back to direct table lookup when 039 isn't applied yet
+    }
 
-    if (pErr || !partnerRow) {
-      // User authenticated in Supabase Auth, but no referral_partners record is linked to this Auth UUID.
-      // Sign out immediately to prevent orphaned unauthorized access.
-      await supabase.auth.signOut();
-      return {
-        success: false,
-        error: "Authentication succeeded, but no registered partner profile is linked to this account. Please contact RSP Softwares administration.",
-      };
+    if (!partnerRow) {
+      const { data: directRow, error: pErr } = await supabase
+        .from("referral_partners")
+        .select("*")
+        .eq("auth_user_id", authData.user.id)
+        .maybeSingle();
+
+      if (pErr || !directRow) {
+        clearPartnerSession();
+        await supabase.auth.signOut();
+        return {
+          success: false,
+          error:
+            pErr?.message ||
+            "Authentication succeeded, but no registered partner profile is linked to this account. Please contact RSP Softwares administration.",
+        };
+      }
+      partnerRow = directRow;
     }
 
     // 4. Enforce partner account status restrictions
@@ -373,12 +423,30 @@ export async function verifyPartnerSession(): Promise<PartnerUserSession | null>
       }
     }
 
-    // Locate partner by auth_user_id or email
-    let { data: partnerRow } = await supabase
-      .from("referral_partners")
-      .select("*")
-      .eq("auth_user_id", session.user.id)
-      .maybeSingle();
+    // Locate partner safely via RPC first (resolves RLS雞-egg unlinked auth_user_id)
+    let partnerRow: any = null;
+    try {
+      const { data: rpcVerify, error: rpcVerifyErr } = await supabase.rpc("fn_verify_or_link_partner_session");
+      if (!rpcVerifyErr && rpcVerify && typeof rpcVerify === "object") {
+        if ((rpcVerify as any).authenticated && (rpcVerify as any).partner) {
+          partnerRow = (rpcVerify as any).partner;
+        } else if ((rpcVerify as any).diagnostic && (rpcVerify as any).diagnostic !== "NO_AUTH_SESSION") {
+          await partnerSignOut();
+          return null;
+        }
+      }
+    } catch {
+      // Fall back to direct RLS table check
+    }
+
+    if (!partnerRow) {
+      const { data: directRow } = await supabase
+        .from("referral_partners")
+        .select("*")
+        .eq("auth_user_id", session.user.id)
+        .maybeSingle();
+      partnerRow = directRow;
+    }
 
     if (!partnerRow && session.user.email) {
       const { data: byEmail } = await supabase
@@ -388,11 +456,7 @@ export async function verifyPartnerSession(): Promise<PartnerUserSession | null>
         .maybeSingle();
 
       if (byEmail) {
-        await supabase
-          .from("referral_partners")
-          .update({ auth_user_id: session.user.id, updated_at: new Date().toISOString() })
-          .eq("id", byEmail.id);
-        partnerRow = { ...byEmail, auth_user_id: session.user.id };
+        partnerRow = byEmail;
       }
     }
 

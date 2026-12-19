@@ -97,14 +97,42 @@ serve(async (req: Request) => {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    const clean = rawIdentifier;
+    const clean = rawIdentifier.trim();
+    const digitsOnly = clean.replace(/[^0-9]/g, "");
+    const normalizedPhone =
+      digitsOnly.length === 12 && digitsOnly.startsWith("91")
+        ? digitsOnly.slice(2)
+        : digitsOnly.length === 11 && digitsOnly.startsWith("0")
+        ? digitsOnly.slice(1)
+        : digitsOnly.length === 10
+        ? digitsOnly
+        : "";
 
-    // 4. Query referral_partners by ID or phone
-    const { data: partner, error: dbErr } = await supabaseAdmin
-      .from("referral_partners")
-      .select("id, email, status")
-      .or(`id.ilike.${clean},phone.eq.${clean}`)
-      .maybeSingle();
+    // 4. Query referral_partners by ID, normalized phone, or email safely (no filter syntax injection)
+    let partner: { id: string; email: string; status: string } | null = null;
+    let dbErr: any = null;
+
+    if (normalizedPhone) {
+      const res = await supabaseAdmin
+        .from("referral_partners")
+        .select("id, email, status, phone")
+        .or(`phone.eq.${normalizedPhone},phone.eq.+91${normalizedPhone},phone.eq.91${normalizedPhone}`)
+        .limit(1)
+        .maybeSingle();
+      partner = res.data;
+      dbErr = res.error;
+    }
+
+    if (!partner) {
+      const res = await supabaseAdmin
+        .from("referral_partners")
+        .select("id, email, status")
+        .ilike("id", clean)
+        .limit(1)
+        .maybeSingle();
+      partner = res.data;
+      dbErr = res.error;
+    }
 
     if (dbErr || !partner) {
       return new Response(

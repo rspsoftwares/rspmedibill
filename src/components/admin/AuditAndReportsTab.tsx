@@ -115,7 +115,7 @@ export function AuditAndReportsTab({ clients, commissions, withdrawals }: AuditA
   };
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-8 min-w-0 w-full">
       {/* ── REPORTS & EXPORTS ─────────────────────────────────────────────── */}
       <div className="space-y-4">
         <div>

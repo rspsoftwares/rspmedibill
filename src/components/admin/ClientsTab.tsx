@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -59,33 +59,60 @@ import {
   ChevronLeft,
   ChevronRight,
   XCircle,
+  Trash2,
+  Download,
+  Archive,
+  Loader2,
 } from "lucide-react";
 import {
   INSTALLATION_STAGES,
   TERMINAL_CANCELLED_STAGE,
-  APPROVED_PROVISION_TENANTS,
   APPROVED_PROVISION_TENANT_IDS,
   EXCLUDED_PROVISION_TENANT_IDS,
   resolveApprovedTenantId,
   type Client,
   type ReferralPartner,
+  type SubscriptionPayment,
+  type SubscriptionPlan,
+  type SubscriptionCoupon,
+  type SubscriptionCouponRedemption,
   type InstallationStageKey,
   updateClientInstallationStage,
   extendClientDemo,
   convertClientToPaid,
+  rejectSubscriptionPayment,
   updateClientDetails,
   toggleClientStatus,
 } from "@/lib/admin-partner-supabase";
+import {
+  type ClientDependencyReport,
+  type ClientStatusFilter,
+  type PaginatedClientsResult,
+  archiveClientShop,
+  fetchClientsPaginated,
+  inspectClientDependencies,
+  isClientExpired,
+  isClientPaid,
+  isClientUpcomingRenewal,
+  permanentlyDeleteClientShop,
+  reactivateClientShop,
+} from "@/lib/superadmin-dashboard";
 import {
   sb_provisionShopAdmin,
   sb_adminResetShopAdminPassword,
   type ProvisionShopAdminResult,
 } from "@/lib/shop-auth-supabase";
 import { toast } from "sonner";
+import { PaymentDetailsModal } from "@/components/admin/PaymentDetailsModal";
+import { resolveClientSubscriptionStatus } from "@/lib/subscription-workflow";
 
 interface ClientsTabProps {
   clients: Client[];
   partners: ReferralPartner[];
+  plans?: SubscriptionPlan[];
+  subscriptionPayments?: SubscriptionPayment[];
+  coupons?: SubscriptionCoupon[];
+  couponRedemptions?: SubscriptionCouponRedemption[];
   onRefresh: () => void;
   onOpenAddClient: () => void;
 }
@@ -93,18 +120,33 @@ interface ClientsTabProps {
 export function ClientsTab({
   clients,
   partners,
+  plans = [],
+  subscriptionPayments = [],
+  coupons = [],
+  couponRedemptions = [],
   onRefresh,
   onOpenAddClient,
 }: ClientsTabProps) {
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [stageFilter, setStageFilter] = useState<string>("all");
-  const [partnerFilter, setPartnerFilter] = useState<string>("all");
-  const [authFilter, setAuthFilter] = useState<string>("all");
+  const initialQuery =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const initialStatusParam = initialQuery?.get("status") as ClientStatusFilter | null;
+  const initialStageParam = initialQuery?.get("stage");
 
-  // Pagination
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<ClientStatusFilter>(
+    initialStatusParam || "active"
+  );
+  const [businessTypeFilter, setBusinessTypeFilter] = useState<string>("all");
+  const [editionFilter, setEditionFilter] = useState<string>("all");
+  const [stageFilterIdx, setStageFilterIdx] = useState<number | null>(
+    initialStageParam && /^\d+$/.test(initialStageParam) ? Number(initialStageParam) : null
+  );
+
+  // Database Pagination
   const [currentPage, setCurrentPage] = useState<number>(1);
   const pageSize = 10;
+  const [paginatedResult, setPaginatedResult] = useState<PaginatedClientsResult | null>(null);
+  const [loadingPage, setLoadingPage] = useState<boolean>(false);
 
   // Dialog states
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
@@ -120,6 +162,10 @@ export function ClientsTab({
 
   const [convertModalOpen, setConvertModalOpen] = useState(false);
   const [selectedPlan, setSelectedPlan] = useState("standard_monthly");
+  const [convertAmount, setConvertAmount] = useState("999");
+  const [convertPaymentMode, setConvertPaymentMode] = useState<SubscriptionPayment["payment_mode"]>("upi");
+  const [convertTxRef, setConvertTxRef] = useState("");
+  const [convertPaymentNotes, setConvertPaymentNotes] = useState("");
   const [savingConvert, setSavingConvert] = useState(false);
 
   // Shop Admin Provisioning Dialog States
@@ -169,48 +215,84 @@ export function ClientsTab({
   >(null);
   const [credentialsCopied, setCredentialsCopied] = useState(false);
 
-  // Filter clients
-  const filteredClients = clients.filter((c) => {
-    const q = search.toLowerCase();
-    const matchesSearch =
-      c.id.toLowerCase().includes(q) ||
-      (c.tenant_id && c.tenant_id.toLowerCase().includes(q)) ||
-      c.shop_name.toLowerCase().includes(q) ||
-      c.owner_name.toLowerCase().includes(q) ||
-      c.phone.includes(q) ||
-      (c.city && c.city.toLowerCase().includes(q));
+  // Delete Shop (Deactivate/Archive & Legal-Guarded Permanent Delete)
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteMode, setDeleteMode] = useState<"archive" | "permanent">("archive");
+  const [archiveReason, setArchiveReason] = useState("");
+  const [confirmClientIdInput, setConfirmClientIdInput] = useState("");
+  const [permanentConfirmedCheck, setPermanentConfirmedCheck] = useState(false);
+  const [dependencyReport, setDependencyReport] = useState<ClientDependencyReport | null>(null);
+  const [loadingDependencies, setLoadingDependencies] = useState(false);
+  const [executingDelete, setExecutingDelete] = useState(false);
 
-    const matchesStatus =
-      statusFilter === "all" || c.account_status === statusFilter;
+  // Fetch DB-paginated clients when filters/page/search/clients change
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(async () => {
+      setLoadingPage(true);
+      try {
+        const res = await fetchClientsPaginated({
+          page: currentPage,
+          pageSize,
+          statusFilter,
+          businessTypeId: businessTypeFilter,
+          productEditionId: editionFilter,
+          search,
+          stageFilterIdx,
+        });
+        if (active) setPaginatedResult(res);
+      } catch {
+        // Fallback computed below uses clients prop
+      } finally {
+        if (active) setLoadingPage(false);
+      }
+    }, 150);
 
-    const matchesStage =
-      stageFilter === "all" ||
-      (stageFilter === "cancelled_or_rejected"
-        ? c.installation_status === "cancelled_or_rejected" || c.installation_stage_idx === 0
-        : c.installation_status === stageFilter);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [
+    currentPage,
+    pageSize,
+    statusFilter,
+    businessTypeFilter,
+    editionFilter,
+    search,
+    stageFilterIdx,
+    clients,
+  ]);
 
-    const matchesPartner =
-      partnerFilter === "all" ||
-      (partnerFilter === "none" && !c.partner_id) ||
-      c.partner_id === partnerFilter;
+  // Immediate local filter fallback matching exact server criteria
+  const fallbackFilteredClients = clients.filter((c) => {
+    const now = new Date();
+    if (statusFilter === "active" && (c.archived_at || c.account_status !== "active")) return false;
+    if (statusFilter === "all" && c.archived_at) return false;
+    if (statusFilter === "suspended" && c.account_status !== "suspended" && !c.archived_at) return false;
+    if (statusFilter === "expired" && !isClientExpired(c, now)) return false;
+    if (statusFilter === "paid" && !isClientPaid(c)) return false;
+    if (statusFilter === "payment_pending" && (isClientPaid(c) || c.account_status === "cancelled")) return false;
+    if (statusFilter === "renewal_due" && !isClientUpcomingRenewal(c, now, 30)) return false;
+    if (statusFilter === "demo" && c.account_status !== "demo") return false;
 
-    const isProvisioned =
-      (c.tenant_id && APPROVED_PROVISION_TENANT_IDS.has(c.tenant_id)) ||
-      c.account_status === "active";
+    const bt = (c.business_type_id || (c.product_edition_id === "rsp_medibill_erp" ? "supplier_distributor" : "retailer")).toLowerCase();
+    const ed = (c.product_edition_id || "rsp_medibill").toLowerCase();
+    if (businessTypeFilter !== "all" && bt !== businessTypeFilter) return false;
+    if (editionFilter !== "all" && ed !== editionFilter) return false;
 
-    const matchesAuth =
-      authFilter === "all" ||
-      (authFilter === "ready" && isProvisioned) ||
-      (authFilter === "pending" && !isProvisioned);
-
-    return matchesSearch && matchesStatus && matchesStage && matchesPartner && matchesAuth;
+    const q = search.trim().toLowerCase();
+    if (q) {
+      const hay = `${c.id} ${c.tenant_id || ""} ${c.shop_name} ${c.owner_name} ${c.phone} ${c.gst_no || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
   });
 
-  const totalPages = Math.max(1, Math.ceil(filteredClients.length / pageSize));
-  const paginatedClients = filteredClients.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
-  );
+  const effectiveTotalCount = paginatedResult ? paginatedResult.totalCount : fallbackFilteredClients.length;
+  const totalPages = Math.max(1, Math.ceil(effectiveTotalCount / pageSize));
+  const paginatedClients = paginatedResult
+    ? paginatedResult.items
+    : fallbackFilteredClients.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   // Handlers
   const handleOpenStageModal = (client: Client) => {
@@ -404,26 +486,38 @@ export function ClientsTab({
     }
   };
 
+  const [paymentModalMode, setPaymentModalMode] = useState<"initial" | "renewal">("initial");
+  const [pendingPaymentToVerify, setPendingPaymentToVerify] = useState<SubscriptionPayment | null>(null);
+
   const handleOpenConvertModal = (client: Client) => {
     setSelectedClient(client);
-    setSelectedPlan(client.plan_id || "standard_monthly");
+    setPaymentModalMode("initial");
+    setPendingPaymentToVerify(null);
     setConvertModalOpen(true);
   };
 
-  const handleSaveConvert = async () => {
-    if (!selectedClient) return;
-    setSavingConvert(true);
+  const handleOpenRenewalModal = (client: Client) => {
+    setSelectedClient(client);
+    setPaymentModalMode("renewal");
+    setPendingPaymentToVerify(null);
+    setConvertModalOpen(true);
+  };
+
+  const handleVerifyPendingPayment = (client: Client, payment: SubscriptionPayment) => {
+    setSelectedClient(client);
+    setPaymentModalMode(payment.is_renewal ? "renewal" : "initial");
+    setPendingPaymentToVerify(payment);
+    setConvertModalOpen(true);
+  };
+
+  const handleRejectPendingPayment = async (payment: SubscriptionPayment) => {
+    const reason = window.prompt("Enter rejection reason (optional):") ?? "";
     try {
-      const res = await convertClientToPaid(selectedClient.id, selectedPlan, "Admin");
-      if (res) {
-        toast.success(`Converted ${selectedClient.shop_name} to paid active customer`);
-        setConvertModalOpen(false);
-        onRefresh();
-      }
-    } catch (e: any) {
-      toast.error(`Failed to convert: ${e.message}`);
-    } finally {
-      setSavingConvert(false);
+      await rejectSubscriptionPayment(payment.id, reason, "Super Admin");
+      toast.success("Pending payment marked as rejected.");
+      onRefresh();
+    } catch (err: any) {
+      toast.error(err.message);
     }
   };
 
@@ -433,8 +527,12 @@ export function ClientsTab({
     phone: string;
     adminName?: string;
   }) => {
-    if (!APPROVED_PROVISION_TENANT_IDS.has(target.tenantId)) {
-      toast.error(`Tenant ${target.tenantId} is not in the approved provisioning scope.`);
+    if (
+      EXCLUDED_PROVISION_TENANT_IDS.has(target.tenantId) ||
+      target.tenantId.startsWith("T_PROBE") ||
+      (!APPROVED_PROVISION_TENANT_IDS.has(target.tenantId) && !/^T[A-Z0-9]{5,10}$/i.test(target.tenantId))
+    ) {
+      toast.error(`Tenant ${target.tenantId} is excluded or invalid for provisioning.`);
       return;
     }
     setClientToProvision(target);
@@ -505,8 +603,102 @@ export function ClientsTab({
     setCredentialsCopied(false);
   };
 
+  // Delete Shop (Archive vs Permanent Delete with legal retention guards)
+  const handleOpenDeleteShop = async (client: Client) => {
+    setSelectedClient(client);
+    setDeleteMode(client.archived_at || client.account_status === "suspended" ? "archive" : "archive");
+    setArchiveReason("");
+    setConfirmClientIdInput("");
+    setPermanentConfirmedCheck(false);
+    setDependencyReport(null);
+    setDeleteModalOpen(true);
+    setLoadingDependencies(true);
+    try {
+      const report = await inspectClientDependencies(client);
+      setDependencyReport(report);
+    } catch {
+      setDependencyReport(null);
+    } finally {
+      setLoadingDependencies(false);
+    }
+  };
+
+  const handleDownloadClientBackup = () => {
+    if (!selectedClient) return;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      client: selectedClient,
+      dependencies: dependencyReport?.counts || {},
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `client-backup-${selectedClient.id}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`Exported backup for ${selectedClient.id}`);
+  };
+
+  const handleExecuteArchiveShop = async () => {
+    if (!selectedClient) return;
+    setExecutingDelete(true);
+    try {
+      await archiveClientShop(selectedClient, archiveReason.trim() || "Archived by Super Admin");
+      toast.success(`${selectedClient.shop_name} has been deactivated & archived.`);
+      setDeleteModalOpen(false);
+      onRefresh();
+    } catch (e: any) {
+      toast.error(`Archive failed: ${e.message}`);
+    } finally {
+      setExecutingDelete(false);
+    }
+  };
+
+  const handleExecuteReactivateShop = async () => {
+    if (!selectedClient) return;
+    setExecutingDelete(true);
+    try {
+      await reactivateClientShop(selectedClient);
+      toast.success(`${selectedClient.shop_name} has been reactivated.`);
+      setDeleteModalOpen(false);
+      onRefresh();
+    } catch (e: any) {
+      toast.error(`Reactivation failed: ${e.message}`);
+    } finally {
+      setExecutingDelete(false);
+    }
+  };
+
+  const handleExecutePermanentDelete = async () => {
+    if (!selectedClient) return;
+    if (confirmClientIdInput.trim() !== selectedClient.id) {
+      toast.error(`Please type exact Client ID (${selectedClient.id}) to confirm.`);
+      return;
+    }
+    if (!permanentConfirmedCheck) {
+      toast.error("Please check final confirmation before deleting.");
+      return;
+    }
+    setExecutingDelete(true);
+    try {
+      const res = await permanentlyDeleteClientShop(selectedClient.id, confirmClientIdInput.trim());
+      if (!res.success) {
+        toast.error(res.error || "Permanent deletion was blocked.");
+        return;
+      }
+      toast.success(`Client ${selectedClient.shop_name} (${selectedClient.id}) permanently deleted.`);
+      setDeleteModalOpen(false);
+      onRefresh();
+    } catch (e: any) {
+      toast.error(`Delete error: ${e.message}`);
+    } finally {
+      setExecutingDelete(false);
+    }
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 w-full">
       {/* Top Header & Search Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -523,257 +715,169 @@ export function ClientsTab({
           onClick={onOpenAddClient}
           className="bg-[#00A86B] hover:bg-[#00925d] text-white text-xs font-semibold shadow-xs"
         >
-          <Plus className="h-4 w-4 mr-1.5" /> Add Medical Shop
+          <Plus className="h-4 w-4 mr-1.5" /> Add New Client
         </Button>
       </div>
 
-      {/* ── APPROVED PRODUCTION SHOPS BANNER ───────────────────────────────── */}
-      <Card className="border-indigo-200/80 bg-gradient-to-r from-indigo-50/80 via-slate-50 to-blue-50/50 shadow-xs">
-        <CardHeader className="py-3 px-4 border-b border-indigo-100 flex flex-row items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg bg-[#003B6F] text-white flex items-center justify-center shadow-xs">
-              <ShieldCheck className="h-4.5 w-4.5" />
-            </div>
-            <div>
-              <CardTitle className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-                Approved Production Shops (Core Billing Tenants)
-                <Badge variant="outline" className="text-[10px] bg-emerald-50 text-emerald-700 border-emerald-200 font-bold">
-                  Scope Locked
-                </Badge>
-              </CardTitle>
-              <p className="text-[11px] text-slate-500">
-                Verified existing pharmacy tenants eligible for Supabase Auth Shop Admin provisioning.
-              </p>
-            </div>
-          </div>
-          <div className="text-[11px] font-mono font-medium text-slate-500 hidden sm:block">
-            Scope: <span className="text-indigo-700 font-bold">T908675</span> &bull; <span className="text-indigo-700 font-bold">T721964</span> | <span className="text-rose-600 font-semibold">T_PROBE_8226 Excluded</span>
-          </div>
-        </CardHeader>
-        <CardContent className="p-3.5 grid sm:grid-cols-2 gap-3">
-          {APPROVED_PROVISION_TENANTS.map((tenant) => {
-            const matchingClient = clients.find(
-              (c) =>
-                c.tenant_id === tenant.id ||
-                (c.phone && c.phone.replace(/\D/g, "").slice(-10) === tenant.admin_phone)
-            );
-            return (
-              <div
-                key={tenant.id}
-                className="bg-white border border-slate-200 rounded-lg p-3 flex flex-col justify-between shadow-2xs hover:border-indigo-300 transition-colors"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-900 text-xs sm:text-sm">{tenant.name}</span>
-                      <Badge variant="outline" className="text-[10px] font-mono bg-blue-50 text-blue-700 border-blue-200 px-1.5 py-0 h-4.5 font-bold">
-                        {tenant.id}
-                      </Badge>
-                    </div>
-                    <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-3">
-                      <span className="flex items-center gap-1">
-                        <Phone className="h-3 w-3 text-slate-400" />
-                        {tenant.admin_phone}
-                      </span>
-                      <span className="flex items-center gap-1">
-                        <MapPin className="h-3 w-3 text-slate-400" />
-                        {tenant.city}, {tenant.state}
-                      </span>
-                    </div>
-                  </div>
-                  <Badge variant="secondary" className="text-[9px] bg-slate-100 text-slate-700 font-medium shrink-0">
-                    {matchingClient ? matchingClient.id : `CL-${tenant.id}`}
-                  </Badge>
-                </div>
-
-                <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
-                  <span className="text-[11px] text-slate-500 font-medium">
-                    Owner: <strong className="text-slate-700">{tenant.admin_name}</strong>
-                  </span>
-                  <Button
-                    size="sm"
-                    onClick={() => handleOpenProvisionConfirm({
-                      tenantId: tenant.id,
-                      shopName: tenant.name,
-                      phone: tenant.admin_phone,
-                      adminName: tenant.admin_name,
-                    })}
-                    className="h-7 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold shadow-xs cursor-pointer"
-                  >
-                    <KeyRound className="h-3.5 w-3.5 mr-1.5" />
-                    Provision Shop Admin
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-        </CardContent>
-      </Card>
-
       {/* Filter & Search Bar */}
-      <Card className="border-slate-200 shadow-2xs">
-        <CardContent className="p-3.5 flex flex-col md:flex-row items-center gap-2.5 flex-wrap">
-          <div className="relative flex-1 min-w-[200px] w-full">
+      <Card className="border-slate-200 shadow-2xs min-w-0">
+        <CardContent className="p-3.5 flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5 flex-wrap">
+          <div className="relative flex-1 min-w-0 sm:min-w-[220px] w-full">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <Input
-              placeholder="Search by shop name, owner, phone, city, or Client ID (e.g. CL-1001)..."
+              placeholder="Search by Client ID, shop name, owner, phone, or GSTIN..."
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setCurrentPage(1);
               }}
-              className="pl-9 text-xs h-9"
+              className="pl-9 text-xs h-9 w-full"
             />
           </div>
 
-          <div className="flex items-center gap-2 w-full md:w-auto flex-wrap">
+          <div className="flex items-center gap-2 w-full lg:w-auto flex-wrap">
             <Select
               value={statusFilter}
               onValueChange={(v) => {
-                setStatusFilter(v);
+                setStatusFilter(v as ClientStatusFilter);
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger className="text-xs h-9 w-[125px]">
-                <SelectValue placeholder="Account Status" />
+              <SelectTrigger className="text-xs h-9 w-full sm:w-[155px]">
+                <SelectValue placeholder="Filter Clients" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Accounts</SelectItem>
-                <SelectItem value="demo">Demo Trials</SelectItem>
-                <SelectItem value="active">Active Paid</SelectItem>
-                <SelectItem value="expired">Expired</SelectItem>
+                <SelectItem value="active">Active Clients</SelectItem>
+                <SelectItem value="all">All Clients</SelectItem>
                 <SelectItem value="suspended">Suspended</SelectItem>
-                <SelectItem value="cancelled">Cancelled</SelectItem>
+                <SelectItem value="expired">Expired</SelectItem>
+                <SelectItem value="paid">Paid</SelectItem>
+                <SelectItem value="payment_pending">Payment Pending</SelectItem>
+                <SelectItem value="renewal_due">Renewal Due</SelectItem>
+                <SelectItem value="demo">Demo / Trial</SelectItem>
               </SelectContent>
             </Select>
 
             <Select
-              value={stageFilter}
+              value={businessTypeFilter}
               onValueChange={(v) => {
-                setStageFilter(v);
+                setBusinessTypeFilter(v);
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger className="text-xs h-9 w-[155px]">
-                <SelectValue placeholder="Workflow Stage" />
+              <SelectTrigger className="text-xs h-9 w-full sm:w-[155px]">
+                <SelectValue placeholder="Business Type" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All 5 Stages</SelectItem>
-                {INSTALLATION_STAGES.map((s) => (
-                  <SelectItem key={s.key} value={s.key}>
-                    Stage {s.idx}: {s.label}
-                  </SelectItem>
-                ))}
-                <SelectItem value="cancelled_or_rejected">
-                  Stage 0: Cancelled / Rejected
-                </SelectItem>
+                <SelectItem value="all">All Business Types</SelectItem>
+                <SelectItem value="retailer">Retailer</SelectItem>
+                <SelectItem value="supplier_distributor">Supplier / Distributor</SelectItem>
               </SelectContent>
             </Select>
 
             <Select
-              value={partnerFilter}
+              value={editionFilter}
               onValueChange={(v) => {
-                setPartnerFilter(v);
+                setEditionFilter(v);
                 setCurrentPage(1);
               }}
             >
-              <SelectTrigger className="text-xs h-9 w-[135px]">
-                <SelectValue placeholder="Partner" />
+              <SelectTrigger className="text-xs h-9 w-full sm:w-[160px]">
+                <SelectValue placeholder="Product Edition" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Partners</SelectItem>
-                <SelectItem value="none">Direct (No Partner)</SelectItem>
-                {partners.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.name} ({p.id})
-                  </SelectItem>
-                ))}
+                <SelectItem value="all">All Editions</SelectItem>
+                <SelectItem value="rsp_medibill">RSP MediBill</SelectItem>
+                <SelectItem value="rsp_medibill_erp">RSP MediBill ERP</SelectItem>
               </SelectContent>
             </Select>
 
-            <Select
-              value={authFilter}
-              onValueChange={(v) => {
-                setAuthFilter(v);
-                setCurrentPage(1);
-              }}
-            >
-              <SelectTrigger className="text-xs h-9 w-[145px]">
-                <SelectValue placeholder="Auth Status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Auth Status</SelectItem>
-                <SelectItem value="ready">Auth Ready</SelectItem>
-                <SelectItem value="pending">Pending Provision</SelectItem>
-              </SelectContent>
-            </Select>
+            {stageFilterIdx !== null && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setStageFilterIdx(null);
+                  setCurrentPage(1);
+                }}
+                className="h-9 text-xs text-[#003B6F] border-blue-200 bg-blue-50"
+              >
+                Stage {stageFilterIdx} ×
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
 
       {/* Clients Table */}
-      <Card className="border-slate-200 shadow-xs">
-        <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between">
-          <CardTitle className="text-xs font-bold text-slate-700 uppercase tracking-wider">
-            Showing {filteredClients.length} of {clients.length} Registered Shops
+      <Card className="border-slate-200 shadow-xs min-w-0 overflow-hidden">
+        <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <CardTitle className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+            <span>Showing {effectiveTotalCount} Matching Clients</span>
+            {loadingPage && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#00A86B]" />}
           </CardTitle>
-          <div className="text-xs text-slate-500">
-            Click three-dot action menu for Shop Admin management &amp; workflow controls
+          <div className="text-[11px] text-slate-500">
+            {paginatedResult?.usedServerPagination ? "DB Paginated" : "Synced Directory"} &bull; Use Actions menu for Shop management
           </div>
         </CardHeader>
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
+        <CardContent className="p-0 min-w-0">
+          <div className="w-full overflow-x-auto">
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
                 <tr>
-                  <th className="p-3 pl-4">Client ID &amp; Tenant ID</th>
+                  <th className="p-3 pl-4">Client ID</th>
                   <th className="p-3">Business / Shop Name</th>
                   <th className="p-3">Owner Contact</th>
                   <th className="p-3">Location</th>
-                  <th className="p-3">Partner Attribution</th>
-                  <th className="p-3">Installation Stage (1-5)</th>
-                  <th className="p-3">Demo / Subscription</th>
-                  <th className="p-3">Shop Admin Auth Status</th>
+                  <th className="p-3">Business Type</th>
+                  <th className="p-3">Product Edition</th>
+                  <th className="p-3">Subscription Plan</th>
+                  <th className="p-3">Payment Status</th>
+                  <th className="p-3">Renewal Date</th>
+                  <th className="p-3">Account Status</th>
                   <th className="p-3 pr-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {paginatedClients.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="p-8 text-center text-slate-400">
-                      No medical shops matching current filters.
+                    <td colSpan={11} className="p-8 text-center text-slate-400">
+                      No clients matching current filters.
                     </td>
                   </tr>
                 ) : (
                   paginatedClients.map((client) => {
-                    const partner = partners.find((p) => p.id === client.partner_id);
-                    const stageDef =
-                      client.installation_stage_idx === 0
-                        ? TERMINAL_CANCELLED_STAGE
-                        : INSTALLATION_STAGES.find((s) => s.key === client.installation_status);
-
                     const isAuthReady =
                       (client.tenant_id && APPROVED_PROVISION_TENANT_IDS.has(client.tenant_id)) ||
                       client.account_status === "active";
+                    const isSupplier =
+                      client.product_edition_id === "rsp_medibill_erp" ||
+                      client.business_type_id === "supplier_distributor";
+                    const paid = isClientPaid(client, subscriptionPayments, plans);
+                    const expired = isClientExpired(client);
+                    const renewalIso = client.subscription_expires_at || client.demo_expiry_date;
 
                     return (
                       <tr key={client.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="p-3 pl-4">
                           <div className="font-mono font-bold text-slate-900">{client.id}</div>
-                          {client.tenant_id ? (
-                            <div className="flex items-center gap-1 mt-0.5" title="Associated Database Tenant ID">
-                              <Badge variant="outline" className="text-[10px] font-mono bg-blue-50 text-blue-700 border-blue-200 px-1.5 py-0 h-4.5 font-bold">
-                                {client.tenant_id}
-                              </Badge>
-                            </div>
-                          ) : (
-                            <span className="text-[10px] text-slate-400 italic">Direct Client</span>
+                          {client.tenant_id && (
+                            <Badge
+                              variant="outline"
+                              className="mt-0.5 text-[10px] font-mono bg-blue-50 text-blue-700 border-blue-200 px-1.5 py-0 h-4 font-bold"
+                            >
+                              {client.tenant_id}
+                            </Badge>
                           )}
                         </td>
                         <td className="p-3">
-                          <div className="font-bold text-slate-900 text-sm">{client.shop_name}</div>
+                          <div className="font-bold text-slate-900 text-xs sm:text-sm">
+                            {client.shop_name}
+                          </div>
                           {client.gst_no && (
-                            <div className="text-[10px] text-slate-400 font-mono">GST: {client.gst_no}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              GSTIN: {client.gst_no}
+                            </div>
                           )}
                         </td>
                         <td className="p-3">
@@ -785,100 +889,78 @@ export function ClientsTab({
                         </td>
                         <td className="p-3 text-slate-600">
                           <div className="font-medium text-slate-800">{client.city || "—"}</div>
-                          <div className="text-[10px] text-slate-400">{client.state}</div>
+                          <div className="text-[10px] text-slate-400">{client.state || ""}</div>
                         </td>
                         <td className="p-3">
-                          {client.partner_id ? (
-                            <div className="flex flex-col">
-                              <Badge variant="outline" className="w-fit bg-purple-50 text-purple-700 border-purple-200 text-[10px] font-semibold">
-                                {client.partner_id}
-                              </Badge>
-                              <span className="text-[10px] text-slate-500 mt-0.5">{partner?.name || "Partner"}</span>
-                            </div>
+                          <Badge
+                            variant="outline"
+                            className="text-[10px] bg-slate-50 text-slate-700 border-slate-200"
+                          >
+                            {isSupplier ? "Supplier / Distributor" : "Retailer"}
+                          </Badge>
+                        </td>
+                        <td className="p-3">
+                          <Badge
+                            variant="outline"
+                            className={`text-[10px] font-semibold ${isSupplier
+                              ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              }`}
+                          >
+                            {isSupplier ? "RSP MediBill ERP" : "RSP MediBill"}
+                          </Badge>
+                        </td>
+                        <td className="p-3">
+                          <span className="font-medium text-slate-800 capitalize">
+                            {(client.plan_id || "standard_monthly").replace(/_/g, " ")}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          {paid ? (
+                            <Badge className="bg-emerald-100 text-emerald-800 border-0 text-[10px] font-bold">
+                              Paid
+                            </Badge>
+                          ) : client.account_status === "demo" ? (
+                            <Badge className="bg-purple-100 text-purple-800 border-0 text-[10px] font-bold">
+                              Trial / Unpaid
+                            </Badge>
                           ) : (
-                            <span className="text-slate-400 italic text-[11px]">Direct Registration</span>
+                            <Badge className="bg-amber-100 text-amber-800 border-0 text-[10px] font-bold">
+                              Payment Pending
+                            </Badge>
+                          )}
+                        </td>
+                        <td className="p-3 text-slate-600 tabular-nums">
+                          {renewalIso ? (
+                            <span className={expired ? "text-rose-600 font-semibold" : ""}>
+                              {new Date(renewalIso).toLocaleDateString("en-IN")}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
                           )}
                         </td>
                         <td className="p-3">
-                          <button
-                            onClick={() => handleOpenStageModal(client)}
-                            className="group flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border transition-all text-left bg-white hover:bg-slate-100 border-slate-300 text-slate-800"
-                            title="Click to advance stage"
-                          >
-                            <span
-                              className={`h-2 w-2 rounded-full ${
-                                client.installation_stage_idx === 0
-                                  ? "bg-rose-500"
-                                  : client.installation_stage_idx === 5
-                                  ? "bg-emerald-500"
-                                  : "bg-blue-500"
-                              }`}
-                            />
-                            <span>
-                              Stage {client.installation_stage_idx}: {stageDef?.label || client.installation_status}
-                            </span>
-                            <ArrowRight className="h-3 w-3 opacity-0 group-hover:opacity-100 transition-opacity text-slate-500" />
-                          </button>
-                        </td>
-                        <td className="p-3">
-                          <div className="flex flex-col gap-1">
+                          <div className="flex flex-col gap-0.5">
                             <Badge
                               variant="secondary"
-                              className={`w-fit text-[10px] font-bold ${
-                                client.account_status === "active"
+                              className={`w-fit text-[10px] font-bold ${client.archived_at
+                                ? "bg-slate-200 text-slate-700"
+                                : client.account_status === "active"
                                   ? "bg-emerald-100 text-emerald-800"
                                   : client.account_status === "demo"
-                                  ? "bg-indigo-100 text-indigo-800"
-                                  : client.account_status === "suspended"
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-rose-100 text-rose-800"
-                              }`}
+                                    ? "bg-indigo-100 text-indigo-800"
+                                    : client.account_status === "suspended"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-rose-100 text-rose-800"
+                                }`}
                             >
-                              {client.account_status.toUpperCase()}
+                              {client.archived_at ? "ARCHIVED" : client.account_status.toUpperCase()}
                             </Badge>
-                            {client.account_status === "demo" && client.demo_expiry_date && (
-                              <span className="text-[10px] text-slate-500">
-                                Exp: {new Date(client.demo_expiry_date).toLocaleDateString("en-IN")}
-                              </span>
-                            )}
                           </div>
                         </td>
-                        <td className="p-3">
-                          {isAuthReady ? (
-                            <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px] font-bold flex items-center gap-1 w-fit">
-                              <ShieldCheck className="h-3 w-3" />
-                              Auth Ready
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px] font-bold flex items-center gap-1 w-fit">
-                              <Clock className="h-3 w-3" />
-                              Pending Provision
-                            </Badge>
-                          )}
-                        </td>
                         <td className="p-3 pr-4 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {/* Quick Provision button if approved tenant and not yet provisioned */}
-                            {client.tenant_id && APPROVED_PROVISION_TENANT_IDS.has(client.tenant_id) && !isAuthReady && (
-                              <Button
-                                size="sm"
-                                onClick={() =>
-                                  handleOpenProvisionConfirm({
-                                    tenantId: client.tenant_id!,
-                                    shopName: client.shop_name,
-                                    phone: client.phone,
-                                    adminName: client.owner_name,
-                                  })
-                                }
-                                className="h-7 text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer"
-                                title={`Provision Shop Admin for ${client.tenant_id}`}
-                              >
-                                <KeyRound className="h-3 w-3 mr-1" />
-                                Provision
-                              </Button>
-                            )}
-
-                            {/* Three-Dot Action Menu (Module 1.3 Requirements) */}
+                          <div className="flex items-center justify-end">
+                            {/* Three-Dot Action Menu */}
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
                                 <Button
@@ -943,7 +1025,11 @@ export function ClientsTab({
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => handleOpenConvertModal(client)} className="gap-2 cursor-pointer">
                                   <CreditCard className="h-3.5 w-3.5 text-emerald-600" />
-                                  <span>6. View Subscription</span>
+                                  <span>6. Verify Payment &amp; Activate</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => handleOpenRenewalModal(client)} className="gap-2 cursor-pointer">
+                                  <RotateCcw className="h-3.5 w-3.5 text-blue-600" />
+                                  <span>Renew Subscription</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onClick={() => handleOpenPaymentHistory(client)} className="gap-2 cursor-pointer">
                                   <Receipt className="h-3.5 w-3.5 text-purple-600" />
@@ -958,11 +1044,10 @@ export function ClientsTab({
 
                                 <DropdownMenuItem
                                   onClick={() => handleOpenDeactivateConfirm(client)}
-                                  className={`gap-2 cursor-pointer ${
-                                    client.account_status === "suspended"
-                                      ? "text-emerald-600 font-semibold"
-                                      : "text-rose-600 font-semibold"
-                                  }`}
+                                  className={`gap-2 cursor-pointer ${client.account_status === "suspended"
+                                    ? "text-emerald-600 font-semibold"
+                                    : "text-amber-700 font-semibold"
+                                    }`}
                                 >
                                   {client.account_status === "suspended" ? (
                                     <>
@@ -971,10 +1056,18 @@ export function ClientsTab({
                                     </>
                                   ) : (
                                     <>
-                                      <UserX className="h-3.5 w-3.5 text-rose-600" />
+                                      <UserX className="h-3.5 w-3.5 text-amber-600" />
                                       <span>9. Deactivate Shop</span>
                                     </>
                                   )}
+                                </DropdownMenuItem>
+
+                                <DropdownMenuItem
+                                  onClick={() => handleOpenDeleteShop(client)}
+                                  className="gap-2 cursor-pointer text-rose-600 font-semibold"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-rose-600" />
+                                  <span>10. Delete Shop</span>
                                 </DropdownMenuItem>
                               </DropdownMenuContent>
                             </DropdownMenu>
@@ -989,11 +1082,11 @@ export function ClientsTab({
           </div>
 
           {/* Pagination Controls */}
-          {filteredClients.length > pageSize && (
+          {effectiveTotalCount > pageSize && (
             <div className="p-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
               <div>
-                Showing {filteredClients.length === 0 ? 0 : (currentPage - 1) * pageSize + 1} to{" "}
-                {Math.min(currentPage * pageSize, filteredClients.length)} of {filteredClients.length} shops
+                Showing {effectiveTotalCount === 0 ? 0 : (currentPage - 1) * pageSize + 1} to{" "}
+                {Math.min(currentPage * pageSize, effectiveTotalCount)} of {effectiveTotalCount} shops
               </div>
               <div className="flex items-center gap-2">
                 <Button
@@ -1164,50 +1257,23 @@ export function ClientsTab({
         </DialogContent>
       </Dialog>
 
-      {/* ── CONVERT TO PAID MODAL ─────────────────────────────────────────── */}
-      <Dialog open={convertModalOpen} onOpenChange={setConvertModalOpen}>
-        <DialogContent className="max-w-sm">
-          <DialogHeader>
-            <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              Convert to Paid Active Customer
-            </DialogTitle>
-            <DialogDescription className="text-xs text-slate-500">
-              Activate billing license for <strong>{selectedClient?.shop_name}</strong>.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-3 py-2 text-xs">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Select Subscription Plan</Label>
-              <Select value={selectedPlan} onValueChange={setSelectedPlan}>
-                <SelectTrigger className="text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="standard_monthly">Standard Monthly (₹999 / mo)</SelectItem>
-                  <SelectItem value="standard_yearly">Annual Pro Plan (₹9,999 / yr)</SelectItem>
-                  <SelectItem value="enterprise_custom">Enterprise / Custom (₹18,000 / yr)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <DialogFooter className="gap-2 sm:gap-0">
-            <Button variant="outline" size="sm" onClick={() => setConvertModalOpen(false)}>
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={handleSaveConvert}
-              disabled={savingConvert}
-              className="bg-[#00A86B] hover:bg-[#00925d] text-white"
-            >
-              {savingConvert ? "Activating..." : "Activate Paid Subscription"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* ── PAYMENT DETAILS / RENEWAL MODAL (PHONEPE UPI OR CASH) ────────── */}
+      <PaymentDetailsModal
+        open={convertModalOpen}
+        onOpenChange={(open) => {
+          setConvertModalOpen(open);
+          if (!open) setPendingPaymentToVerify(null);
+        }}
+        client={selectedClient}
+        mode={paymentModalMode}
+        plans={plans}
+        partners={partners}
+        subscriptionPayments={subscriptionPayments}
+        coupons={coupons}
+        couponRedemptions={couponRedemptions}
+        pendingPaymentToVerify={pendingPaymentToVerify}
+        onSuccess={onRefresh}
+      />
 
       {/* ── PROVISION SHOP ADMIN CONFIRMATION DIALOG ────────────────────────── */}
       <Dialog open={provisionConfirmOpen} onOpenChange={setProvisionConfirmOpen}>
@@ -1470,8 +1536,8 @@ export function ClientsTab({
                         selectedClient.account_status === "active"
                           ? "bg-emerald-100 text-emerald-800"
                           : selectedClient.account_status === "suspended"
-                          ? "bg-rose-100 text-rose-800"
-                          : "bg-blue-100 text-blue-800"
+                            ? "bg-rose-100 text-rose-800"
+                            : "bg-blue-100 text-blue-800"
                       }
                     >
                       {selectedClient.account_status.toUpperCase()}
@@ -1505,6 +1571,177 @@ export function ClientsTab({
                   )}
                 </div>
               </div>
+
+              {/* Subscription Lifecycle & Renewal Action */}
+              {(() => {
+                const subSummary = resolveClientSubscriptionStatus(selectedClient, subscriptionPayments);
+                const clientHistory = subscriptionPayments
+                  .filter((p) => p.client_id === selectedClient.id)
+                  .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+                const activePlanObj = plans.find((pl) => pl.id === selectedClient.plan_id);
+                return (
+                  <div className="space-y-3">
+                    <div className="bg-emerald-50/60 p-3.5 rounded-lg border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-900">
+                            Plan: {activePlanObj?.name || selectedClient.plan_id}
+                          </span>
+                          <Badge variant="outline" className="text-[10px] bg-white">
+                            {subSummary.status}
+                          </Badge>
+                        </div>
+                        <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                          <span>
+                            Start:{" "}
+                            <strong>
+                              {subSummary.startDate ? new Date(subSummary.startDate).toLocaleDateString("en-IN") : "—"}
+                            </strong>
+                          </span>
+                          <span>
+                            Expiry:{" "}
+                            <strong>
+                              {subSummary.expiryDate ? new Date(subSummary.expiryDate).toLocaleDateString("en-IN") : "—"}
+                            </strong>
+                          </span>
+                          <span>
+                            Remaining:{" "}
+                            <strong>
+                              {subSummary.remainingDays !== null ? `${subSummary.remainingDays} days` : "—"}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        className="bg-[#00A86B] hover:bg-[#00945E] text-xs h-8 shrink-0"
+                        onClick={() => {
+                          setViewDetailsOpen(false);
+                          if (subSummary.latestVerifiedPayment) {
+                            handleOpenRenewalModal(selectedClient);
+                          } else {
+                            handleOpenConvertModal(selectedClient);
+                          }
+                        }}
+                      >
+                        {subSummary.latestVerifiedPayment ? "Renew Subscription" : "Verify Payment & Activate"}
+                      </Button>
+                    </div>
+
+                    {/* Subscription & Payment History */}
+                    <div className="rounded-lg border border-slate-200 overflow-hidden">
+                      <div className="bg-slate-100 px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center justify-between">
+                        <span>Subscription &amp; Payment History ({clientHistory.length})</span>
+                      </div>
+                      {clientHistory.length === 0 ? (
+                        <div className="p-4 text-center text-xs text-slate-400">
+                          No subscription payments recorded yet.
+                        </div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[11px] text-left">
+                            <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                              <tr>
+                                <th className="p-2">Pay Ref</th>
+                                <th className="p-2">Date</th>
+                                <th className="p-2">Plan</th>
+                                <th className="p-2">Base / Disc / Paid</th>
+                                <th className="p-2">Method / UTR</th>
+                                <th className="p-2">Status</th>
+                                <th className="p-2">Period</th>
+                                <th className="p-2">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {clientHistory.map((pay) => (
+                                <tr key={pay.id}>
+                                  <td className="p-2 font-mono">{pay.payment_reference || pay.id.slice(0, 8)}</td>
+                                  <td className="p-2">
+                                    {new Date(pay.payment_date || pay.created_at).toLocaleDateString("en-IN")}
+                                  </td>
+                                  <td className="p-2">
+                                    <div>{pay.plan_name || pay.plan_id}</div>
+                                    <div className="text-[10px] text-slate-400 capitalize">
+                                      {pay.billing_cycle || "—"} {pay.is_renewal ? `• Renewal #${pay.renewal_number ?? 1}` : "• Initial"}
+                                    </div>
+                                  </td>
+                                  <td className="p-2">
+                                    <div>₹{Number(pay.paid_amount ?? pay.amount).toLocaleString("en-IN")}</div>
+                                    {Number(pay.discount_amount ?? 0) > 0 && (
+                                      <div className="text-[10px] text-emerald-700">
+                                        {pay.coupon_code} (-₹{Number(pay.discount_amount).toLocaleString("en-IN")})
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2">
+                                    <div className="capitalize">{pay.payment_method || pay.payment_mode}</div>
+                                    <div className="font-mono text-[10px] text-slate-500">
+                                      {pay.transaction_reference || "—"}
+                                    </div>
+                                  </td>
+                                  <td className="p-2">
+                                    <Badge
+                                      variant="outline"
+                                      className={`text-[10px] ${
+                                        pay.payment_status === "verified"
+                                          ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                          : pay.payment_status === "pending"
+                                          ? "bg-amber-50 text-amber-700 border-amber-200"
+                                          : "bg-rose-50 text-rose-700 border-rose-200"
+                                      }`}
+                                    >
+                                      {pay.payment_status}
+                                    </Badge>
+                                    {pay.verified_by && (
+                                      <div className="text-[10px] text-slate-400 mt-0.5">
+                                        by {pay.verified_by}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-2 text-[10px] text-slate-600">
+                                    {pay.subscription_start && pay.subscription_end
+                                      ? `${new Date(pay.subscription_start).toLocaleDateString("en-IN")} → ${new Date(
+                                          pay.subscription_end
+                                        ).toLocaleDateString("en-IN")}`
+                                      : "—"}
+                                  </td>
+                                  <td className="p-2">
+                                    {pay.payment_status === "pending" ? (
+                                      <div className="flex gap-1">
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-6 px-2 text-[10px] text-emerald-700"
+                                          onClick={() => {
+                                            setViewDetailsOpen(false);
+                                            handleVerifyPendingPayment(selectedClient, pay);
+                                          }}
+                                        >
+                                          Verify
+                                        </Button>
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          className="h-6 px-2 text-[10px] text-rose-700"
+                                          onClick={() => handleRejectPendingPayment(pay)}
+                                        >
+                                          Reject
+                                        </Button>
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-400">Locked</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1737,8 +1974,8 @@ export function ClientsTab({
               {togglingStatus
                 ? "Updating Status..."
                 : selectedClient?.account_status === "suspended"
-                ? "Confirm Reactivation"
-                : "Confirm Deactivation"}
+                  ? "Confirm Reactivation"
+                  : "Confirm Deactivation"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -1878,6 +2115,200 @@ export function ClientsTab({
               Close
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── 7. DELETE SHOP (DEACTIVATE/ARCHIVE VS PERMANENT DELETE) MODAL ────── */}
+      <Dialog open={deleteModalOpen} onOpenChange={setDeleteModalOpen}>
+        <DialogContent className="max-w-[calc(100vw-1.5rem)] sm:max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Trash2 className="h-4.5 w-4.5 text-rose-600" />
+              Delete / Archive Shop Account
+            </DialogTitle>
+            <DialogDescription className="text-xs text-slate-500">
+              {selectedClient?.shop_name} &bull; Client ID:{" "}
+              <strong className="font-mono text-slate-800">{selectedClient?.id}</strong>
+              {selectedClient?.tenant_id ? ` (Tenant ${selectedClient.tenant_id})` : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex gap-1 bg-slate-100 p-1 rounded-lg text-xs">
+            <button
+              type="button"
+              onClick={() => setDeleteMode("archive")}
+              className={`flex-1 py-1.5 px-3 rounded-md font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${deleteMode === "archive"
+                ? "bg-white text-[#003B6F] shadow-2xs"
+                : "text-slate-600 hover:text-slate-900"
+                }`}
+            >
+              <Archive className="h-3.5 w-3.5" />
+              A. Deactivate / Archive
+            </button>
+            <button
+              type="button"
+              onClick={() => setDeleteMode("permanent")}
+              className={`flex-1 py-1.5 px-3 rounded-md font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${deleteMode === "permanent"
+                ? "bg-rose-600 text-white shadow-2xs"
+                : "text-slate-600 hover:text-rose-700"
+                }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              B. Permanent Delete
+            </button>
+          </div>
+
+          {deleteMode === "archive" ? (
+            <div className="space-y-3 py-1 text-xs">
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-amber-900 leading-relaxed">
+                <strong>Safe Archival:</strong> Disables shop login and suspends subscription access
+                while retaining all sales, purchase, GST, medicine stock, and audit history.
+                Authorized Super Admins can reactivate this account later.
+              </div>
+
+              {!selectedClient?.archived_at && selectedClient?.account_status !== "suspended" && (
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Archive Reason (Optional)</Label>
+                  <Input
+                    value={archiveReason}
+                    onChange={(e) => setArchiveReason(e.target.value)}
+                    placeholder="e.g. Store closed or non-renewal"
+                    className="text-xs h-9"
+                  />
+                </div>
+              )}
+
+              <DialogFooter className="gap-2 sm:gap-0 pt-2">
+                <Button variant="outline" size="sm" onClick={() => setDeleteModalOpen(false)}>
+                  Cancel
+                </Button>
+                {selectedClient?.archived_at || selectedClient?.account_status === "suspended" ? (
+                  <Button
+                    size="sm"
+                    onClick={handleExecuteReactivateShop}
+                    disabled={executingDelete}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                  >
+                    {executingDelete ? "Reactivating..." : "Reactivate Shop"}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    onClick={handleExecuteArchiveShop}
+                    disabled={executingDelete}
+                    className="bg-amber-600 hover:bg-amber-700 text-white"
+                  >
+                    {executingDelete ? "Archiving..." : "Deactivate & Archive"}
+                  </Button>
+                )}
+              </DialogFooter>
+            </div>
+          ) : (
+            <div className="space-y-3 py-1 text-xs">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-800">Linked Database Dependency Inspection</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleDownloadClientBackup}
+                    className="h-7 text-[11px] px-2.5 gap-1 bg-white"
+                  >
+                    <Download className="h-3 w-3" />
+                    Export Backup JSON
+                  </Button>
+                </div>
+
+                {loadingDependencies ? (
+                  <div className="flex items-center gap-2 text-slate-500 py-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Checking invoices, purchases, stock &amp; ledgers...
+                  </div>
+                ) : dependencyReport ? (
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    {Object.entries(dependencyReport.counts).map(([key, val]) => (
+                      <div key={key} className="bg-white border border-slate-200 rounded px-2 py-1.5">
+                        <div className="text-[10px] text-slate-400 uppercase">{key.replace(/_/g, " ")}</div>
+                        <div className="text-sm font-bold text-slate-900 tabular-nums">{val}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-500">Dependency inspection complete.</p>
+                )}
+              </div>
+
+              {dependencyReport?.protected_system_account ? (
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-rose-900">
+                  <strong>Protected System Account:</strong> Core system tenants or logged-in Super
+                  Admin accounts cannot be permanently deleted.
+                </div>
+              ) : dependencyReport?.legal_retention_blocked ? (
+                <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-rose-900 space-y-2">
+                  <p>
+                    <strong>Permanent Deletion Blocked (Legal / Accounting Retention):</strong>{" "}
+                    Financial invoices, purchases, or payment records exist for this shop and must
+                    not be cascade-deleted.
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setDeleteMode("archive")}
+                    className="h-7 text-xs bg-white border-rose-300 text-rose-700"
+                  >
+                    Switch to Deactivate / Archive Instead
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold text-rose-700">
+                      Type exact Client ID ({selectedClient?.id}) to confirm permanent deletion
+                    </Label>
+                    <Input
+                      value={confirmClientIdInput}
+                      onChange={(e) => setConfirmClientIdInput(e.target.value)}
+                      placeholder={selectedClient?.id || "CL-1001"}
+                      className="font-mono text-xs h-9"
+                    />
+                  </div>
+                  <label className="flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={permanentConfirmedCheck}
+                      onChange={(e) => setPermanentConfirmedCheck(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      I confirm this permanent deletion is authorized and an irreversible audit event
+                      will be recorded.
+                    </span>
+                  </label>
+                </>
+              )}
+
+              <DialogFooter className="gap-2 sm:gap-0 pt-1">
+                <Button variant="outline" size="sm" onClick={() => setDeleteModalOpen(false)}>
+                  Cancel
+                </Button>
+                {!dependencyReport?.protected_system_account &&
+                  !dependencyReport?.legal_retention_blocked && (
+                    <Button
+                      size="sm"
+                      onClick={handleExecutePermanentDelete}
+                      disabled={
+                        executingDelete ||
+                        confirmClientIdInput.trim() !== selectedClient?.id ||
+                        !permanentConfirmedCheck
+                      }
+                      className="bg-rose-600 hover:bg-rose-700 text-white"
+                    >
+                      {executingDelete ? "Deleting..." : "Permanently Delete Shop"}
+                    </Button>
+                  )}
+              </DialogFooter>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

@@ -74,6 +74,8 @@ function ReferralPartnersPage() {
       {subTab === "leads" && (
         <LeadsTab
           leads={leads}
+          clients={clients}
+          partners={partners}
           onRefresh={loadAllData}
           onConvertLead={handleConvertLead}
         />
@@ -82,6 +84,8 @@ function ReferralPartnersPage() {
       {subTab === "resets" && (
         <PasswordResetsTab
           requests={passwordResets}
+          partners={partners}
+          clients={clients}
           onRefresh={loadAllData}
         />
       )}

@@ -160,7 +160,7 @@ serve(async (req: Request) => {
     // 4. Resolve Phone to Active Tenant via Admin Client
     const { data: tenant, error: tenantErr } = await supabaseAdmin
       .from("tenants")
-      .select("id, name, admin_name, admin_phone, active")
+      .select("id, name, admin_name, admin_phone, active, business_type_id, product_edition_id")
       .eq("admin_phone", cleanPhone)
       .eq("active", true)
       .maybeSingle();
@@ -176,6 +176,17 @@ serve(async (req: Request) => {
       // Simulate password comparison time to prevent timing analysis
       await artificialDelay(250);
       return genericErrorResponse(401);
+    }
+
+    // Also block disabled/future editions (e.g., rsp_medibill_entrepreneur)
+    if (tenant.product_edition_id === "rsp_medibill_entrepreneur") {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "RSP MediBill Entrepreneur Edition is not yet available.",
+        }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     // 5. Construct Deterministic Internal Email Alias
@@ -231,6 +242,8 @@ serve(async (req: Request) => {
             admin_name: tenant.admin_name,
             role: profile.role || "Admin",
             must_change_password: mustChangePassword,
+            business_type_id: tenant.business_type_id || "retailer",
+            product_edition_id: tenant.product_edition_id || "rsp_medibill",
           },
         },
       }),

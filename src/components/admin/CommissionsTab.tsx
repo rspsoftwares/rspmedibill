@@ -79,7 +79,7 @@ export function CommissionsTab({ commissions, partners, onRefresh }: Commissions
     .reduce((sum, c) => sum + Number(c.amount), 0);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0 w-full">
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -88,7 +88,7 @@ export function CommissionsTab({ commissions, partners, onRefresh }: Commissions
             Referral Commissions Ledger
           </h2>
           <p className="text-xs text-slate-500">
-            Immutable log of referral bonuses earned by partners upon successful Stage 7 installations.
+            Immutable log of referral bonuses earned by partners upon verified paid Stage 5 activations.
           </p>
         </div>
       </div>
@@ -121,9 +121,9 @@ export function CommissionsTab({ commissions, partners, onRefresh }: Commissions
       </div>
 
       {/* Filter Bar */}
-      <Card className="border-slate-200 shadow-2xs">
-        <CardContent className="p-3.5 flex flex-col md:flex-row items-center gap-3">
-          <div className="relative flex-1 w-full">
+      <Card className="border-slate-200 shadow-2xs min-w-0">
+        <CardContent className="p-3.5 flex flex-col md:flex-row items-stretch md:items-center gap-3">
+          <div className="relative flex-1 w-full min-w-0">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
             <Input
               placeholder="Search by commission ID, partner name, shop name, or ID..."
@@ -134,7 +134,7 @@ export function CommissionsTab({ commissions, partners, onRefresh }: Commissions
           </div>
 
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="text-xs h-9 w-[160px]">
+            <SelectTrigger className="text-xs h-9 w-full md:w-[160px]">
               <SelectValue placeholder="Commission Status" />
             </SelectTrigger>
             <SelectContent>
@@ -149,7 +149,7 @@ export function CommissionsTab({ commissions, partners, onRefresh }: Commissions
       </Card>
 
       {/* Table */}
-      <Card className="border-slate-200 shadow-xs">
+      <Card className="border-slate-200 shadow-xs min-w-0 overflow-hidden">
         <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between">
           <CardTitle className="text-xs font-bold text-slate-700 uppercase tracking-wider">
             Showing {filtered.length} Commission Records

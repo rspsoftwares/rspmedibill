@@ -56,6 +56,25 @@ interface CreatePartnerRequestBody {
   send_invite?: boolean;
 }
 
+async function findPartnerAuthUserByEmail(supabaseAdmin: any, targetEmail: string): Promise<any | null> {
+  const clean = targetEmail.trim().toLowerCase();
+  let page = 1;
+  const perPage = 100;
+  const maxPages = 50;
+  while (page <= maxPages) {
+    const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage });
+    if (error) {
+      throw new Error(`Failed to query Auth users: ${error.message}`);
+    }
+    const users = data?.users || [];
+    const matched = users.find((u: any) => u.email?.toLowerCase() === clean);
+    if (matched) return matched;
+    if (users.length < perPage) return null;
+    page++;
+  }
+  return null;
+}
+
 serve(async (req: Request) => {
   // 1. Handle CORS Preflight
   if (req.method === "OPTIONS") {
@@ -273,12 +292,7 @@ serve(async (req: Request) => {
       // CASE 6B: Partner exists in referral_partners but auth_user_id is NULL!
       // (Exact case of Pavan RP6802!)
       // Find an existing Auth user by email, or create one, and link its UUID. Never create duplicate partner records!
-      const { data: userList, error: listErr } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-      if (listErr) {
-        throw new Error(`Failed to query Auth users: ${listErr.message}`);
-      }
-
-      let authUser = (userList?.users || []).find((u) => u.email?.toLowerCase() === cleanEmail);
+      let authUser = await findPartnerAuthUserByEmail(supabaseAdmin, cleanEmail);
       let isNewAuth = false;
       let inviteLink: string | undefined;
 
@@ -358,7 +372,7 @@ serve(async (req: Request) => {
 
       if (updateErr || !updatedPartner) {
         if (isNewAuth) {
-          await supabaseAdmin.auth.admin.deleteUser(authUser.id).catch(() => {});
+          await supabaseAdmin.auth.admin.deleteUser(authUser.id).catch(() => { });
         }
         throw new Error(`Failed to update referral_partners with auth_user_id: ${updateErr?.message}`);
       }
@@ -402,13 +416,8 @@ serve(async (req: Request) => {
       });
     }
 
-    // Check if an Auth user already exists in auth.users for cleanEmail
-    const { data: userList, error: listErr } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    if (listErr) {
-      throw new Error(`Failed to query Auth users: ${listErr.message}`);
-    }
-
-    const existingAuthUser = (userList?.users || []).find((u) => u.email?.toLowerCase() === cleanEmail);
+    // Check if an Auth user already exists in auth.users for cleanEmail (paginated cleanly)
+    const existingAuthUser = await findPartnerAuthUserByEmail(supabaseAdmin, cleanEmail);
     let authUserId: string;
     let isNewAuthUser = false;
     let inviteLink: string | undefined;

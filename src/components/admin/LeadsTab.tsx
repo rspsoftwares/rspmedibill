@@ -33,16 +33,23 @@ import {
   Clock,
   XCircle,
   User,
+  Eye,
+  RefreshCw,
 } from "lucide-react";
 import {
   type PartnerLead,
   type Client,
+  type ReferralPartner,
   type DbLeadStatus,
   toDbLeadStatus,
   toDisplayLeadStatus,
   LEAD_STATUS_CONFIG,
   updateLeadFollowUp,
 } from "@/lib/admin-partner-supabase";
+import {
+  INSTALLATION_PIPELINE_5_STAGES,
+  resolveClientFiveStageIdx,
+} from "@/lib/superadmin-dashboard";
 import { toast } from "sonner";
 
 export interface UnifiedLeadItem {
@@ -75,21 +82,30 @@ export interface UnifiedLeadItem {
 interface LeadsTabProps {
   leads: PartnerLead[];
   clients?: Client[];
+  partners?: ReferralPartner[];
   onRefresh: () => void;
   onConvertLead: (lead: PartnerLead) => void;
 }
 
 type FilterTab = "all" | "new_leads" | "demo" | "successful" | "rejected_cancelled";
 
-export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: LeadsTabProps) {
+export function LeadsTab({ leads, clients = [], partners = [], onRefresh, onConvertLead }: LeadsTabProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
+  const [exactStatusFilter, setExactStatusFilter] = useState<string>("all");
+  const [viewingItem, setViewingItem] = useState<UnifiedLeadItem | null>(null);
 
   // Status update modal state
   const [selectedLead, setSelectedLead] = useState<PartnerLead | null>(null);
   const [newStatus, setNewStatus] = useState<DbLeadStatus>("new");
   const [adminNotes, setAdminNotes] = useState("");
   const [updating, setUpdating] = useState(false);
+
+  const partnerById = useMemo(() => {
+    const map = new Map<string, ReferralPartner>();
+    partners.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [partners]);
 
   // Unified and deduplicated leads + clients list
   const unifiedItems = useMemo<UnifiedLeadItem[]>(() => {
@@ -115,6 +131,10 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
         processedClientIds.add(matchedClient.id);
       }
 
+      const resolvedPartnerId = lead.partner_id || matchedClient?.partner_id || "";
+      const resolvedPartnerName =
+        lead.partner_name || partnerById.get(resolvedPartnerId)?.name;
+
       items.push({
         id: lead.id,
         leadId: lead.id,
@@ -127,14 +147,14 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
         city: lead.city || matchedClient?.city,
         state: lead.state || matchedClient?.state,
         pincode: lead.pincode || matchedClient?.pincode,
-        partner_id: lead.partner_id || matchedClient?.partner_id || "",
-        partner_name: lead.partner_name,
+        partner_id: resolvedPartnerId,
+        partner_name: resolvedPartnerName,
         business_type: lead.business_type || matchedClient?.business_type,
         isClient: Boolean(matchedClient),
         leadStatus: toDbLeadStatus(lead.status || lead.follow_up_status),
         adminNotes: lead.admin_notes || matchedClient?.admin_notes,
         installationStatus: matchedClient?.installation_status,
-        installationStageIdx: matchedClient?.installation_stage_idx,
+        installationStageIdx: matchedClient ? resolveClientFiveStageIdx(matchedClient) : undefined,
         accountStatus: matchedClient?.account_status,
         googleMapsLink: lead.google_maps_link || undefined,
         createdAt: lead.created_at,
@@ -147,6 +167,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
     clients
       .filter((c) => c.partner_id && !processedClientIds.has(c.id))
       .forEach((c) => {
+        const resolvedPartnerId = c.partner_id || "";
         items.push({
           id: c.id,
           clientId: c.id,
@@ -158,13 +179,14 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
           city: c.city,
           state: c.state,
           pincode: c.pincode,
-          partner_id: c.partner_id || "",
+          partner_id: resolvedPartnerId,
+          partner_name: partnerById.get(resolvedPartnerId)?.name,
           business_type: c.business_type || "Medical",
           isClient: true,
           leadStatus: "approved",
           adminNotes: c.admin_notes,
           installationStatus: c.installation_status,
-          installationStageIdx: c.installation_stage_idx,
+          installationStageIdx: resolveClientFiveStageIdx(c),
           accountStatus: c.account_status,
           createdAt: c.created_at,
           originalClient: c,
@@ -172,7 +194,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
       });
 
     return items;
-  }, [leads, clients]);
+  }, [leads, clients, partnerById]);
 
   // Filter items based on current tab and search query
   const filteredItems = useMemo(() => {
@@ -191,6 +213,10 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
 
       if (!matchesSearch) return false;
 
+      if (exactStatusFilter !== "all" && item.leadStatus !== exactStatusFilter) {
+        return false;
+      }
+
       switch (filterTab) {
         case "new_leads":
           return !item.isClient && item.leadStatus === "new";
@@ -203,7 +229,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
         case "successful":
           return (
             item.accountStatus === "active" ||
-            (item.installationStageIdx !== undefined && item.installationStageIdx >= 7)
+            (item.installationStageIdx !== undefined && item.installationStageIdx >= 4)
           );
         case "rejected_cancelled":
           return item.leadStatus === "rejected" || item.accountStatus === "cancelled";
@@ -212,7 +238,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
           return true;
       }
     });
-  }, [unifiedItems, searchTerm, filterTab]);
+  }, [unifiedItems, searchTerm, filterTab, exactStatusFilter]);
 
   const openStatusModal = (item: UnifiedLeadItem) => {
     if (item.originalLead) {
@@ -257,7 +283,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
       successful: unifiedItems.filter(
         (i) =>
           i.accountStatus === "active" ||
-          (i.installationStageIdx !== undefined && i.installationStageIdx >= 7)
+          (i.installationStageIdx !== undefined && i.installationStageIdx >= 4)
       ).length,
       rejected_cancelled: unifiedItems.filter(
         (i) => i.leadStatus === "rejected" || i.accountStatus === "cancelled"
@@ -266,7 +292,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
   }, [unifiedItems]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 min-w-0">
       {/* Header & Description */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
@@ -275,9 +301,18 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
             Partner Leads &amp; Referrals Management
           </h2>
           <p className="text-xs text-slate-500">
-            Unified directory of partner-submitted prospective leads and converted shop accounts.
+            Unified directory of partner-submitted prospective shop leads and converted client accounts.
           </p>
         </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onRefresh}
+          className="text-xs border-slate-200 hover:bg-slate-50 text-slate-700 h-9 gap-1.5 self-start sm:self-auto"
+        >
+          <RefreshCw className="h-3.5 w-3.5" /> Refresh Leads
+        </Button>
       </div>
 
       {/* 5 Filter Tabs */}
@@ -334,15 +369,31 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
         </button>
       </div>
 
-      {/* Search Input */}
-      <div className="relative w-full">
-        <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-        <Input
-          placeholder="Search by shop name, owner, phone, email, city, Client ID, Lead ID..."
-          value={searchTerm}
-          onChange={(e) => setSearchTerm(e.target.value)}
-          className="pl-9 text-xs h-9"
-        />
+      {/* Search + Exact Status Filter */}
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1 min-w-0">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+          <Input
+            placeholder="Search by lead name, interested shop, phone, email, city, partner, Lead ID..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="pl-9 text-xs h-9"
+          />
+        </div>
+        <Select value={exactStatusFilter} onValueChange={setExactStatusFilter}>
+          <SelectTrigger className="w-full sm:w-48 h-9 text-xs bg-white">
+            <SelectValue placeholder="Lead Status" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All Lead Statuses</SelectItem>
+            <SelectItem value="new">New</SelectItem>
+            <SelectItem value="contacted">Contacted</SelectItem>
+            <SelectItem value="demo_scheduled">Demo Scheduled</SelectItem>
+            <SelectItem value="demo_completed">Demo Completed</SelectItem>
+            <SelectItem value="approved">Approved / Converted</SelectItem>
+            <SelectItem value="rejected">Rejected</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
 
       {/* Unified List */}
@@ -401,7 +452,13 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
                           )}
                           {item.installationStageIdx !== undefined && (
                             <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-700 border-slate-300">
-                              Stage {item.installationStageIdx}/10
+                              {item.installationStageIdx === 0
+                                ? "Stage 0: Cancelled"
+                                : `Stage ${item.installationStageIdx}/5 · ${
+                                    INSTALLATION_PIPELINE_5_STAGES.find(
+                                      (s) => s.idx === item.installationStageIdx
+                                    )?.name || ""
+                                  }`}
                             </Badge>
                           )}
                         </>
@@ -484,7 +541,17 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
                   </div>
 
                   {/* Right: Actions */}
-                  <div className="flex sm:flex-col gap-2 shrink-0 md:min-w-[150px] justify-end">
+                  <div className="flex flex-wrap sm:flex-col gap-2 shrink-0 md:min-w-[160px] justify-end">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setViewingItem(item)}
+                      className="text-xs h-8 border-slate-200 hover:bg-slate-50 font-medium gap-1.5"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-slate-500" />
+                      View Details
+                    </Button>
+
                     {item.originalLead && (
                       <Button
                         size="sm"
@@ -496,7 +563,7 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
                       </Button>
                     )}
 
-                    {!item.isClient && item.originalLead && (
+                    {!item.isClient && item.originalLead && !item.originalLead.converted_client_id && (
                       <Button
                         size="sm"
                         onClick={() => onConvertLead(item.originalLead!)}
@@ -513,6 +580,116 @@ export function LeadsTab({ leads, clients = [], onRefresh, onConvertLead }: Lead
           })
         )}
       </div>
+
+      {/* Lead Details Modal */}
+      {viewingItem && (
+        <Dialog open={!!viewingItem} onOpenChange={(open) => !open && setViewingItem(null)}>
+          <DialogContent className="max-w-lg w-[95vw] bg-white rounded-2xl">
+            <DialogHeader>
+              <DialogTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-[#08A66A]" />
+                {viewingItem.shop_name}
+              </DialogTitle>
+              <DialogDescription className="text-xs text-slate-500">
+                {viewingItem.isClient
+                  ? `Converted Shop Account (${viewingItem.clientId})`
+                  : `Partner Lead (${viewingItem.leadId})`}
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="space-y-3 text-xs py-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Lead / Owner Name</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">{viewingItem.owner_name || "—"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Interested Shop</div>
+                  <div className="font-semibold text-slate-900 mt-0.5">{viewingItem.shop_name}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Mobile Number</div>
+                  <div className="font-mono text-slate-800 mt-0.5">{viewingItem.phone}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Email Address</div>
+                  <div className="text-slate-800 mt-0.5 break-all">{viewingItem.email || "—"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">City &amp; Location</div>
+                  <div className="text-slate-800 mt-0.5">
+                    {[viewingItem.city, viewingItem.state, viewingItem.pincode].filter(Boolean).join(", ") || "—"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Assigned Partner</div>
+                  <div className="font-semibold text-purple-700 mt-0.5">
+                    {viewingItem.partner_id || "Direct"}
+                    {viewingItem.partner_name ? ` (${viewingItem.partner_name})` : ""}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Status</div>
+                  <div className="mt-0.5">{getLeadStatusBadge(viewingItem.leadStatus)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Submitted Date</div>
+                  <div className="text-slate-700 mt-0.5">
+                    {new Date(viewingItem.createdAt).toLocaleString("en-IN")}
+                  </div>
+                </div>
+              </div>
+
+              {viewingItem.address && (
+                <div className="p-3 rounded-xl border border-slate-200 bg-white">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Shop Address</div>
+                  <div className="text-slate-700 mt-0.5">{viewingItem.address}</div>
+                </div>
+              )}
+
+              {viewingItem.adminNotes && (
+                <div className="p-3 rounded-xl border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">Admin Follow-Up Notes</div>
+                  <div className="text-slate-700 mt-0.5 whitespace-pre-wrap">{viewingItem.adminNotes}</div>
+                </div>
+              )}
+            </div>
+
+            <DialogFooter className="gap-2 flex-wrap">
+              {viewingItem.originalLead && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    const orig = viewingItem;
+                    setViewingItem(null);
+                    openStatusModal(orig);
+                  }}
+                  className="text-xs h-8"
+                >
+                  Update Status
+                </Button>
+              )}
+              {!viewingItem.isClient && viewingItem.originalLead && !viewingItem.originalLead.converted_client_id && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    const lead = viewingItem.originalLead!;
+                    setViewingItem(null);
+                    onConvertLead(lead);
+                  }}
+                  className="bg-[#08A66A] hover:bg-[#078d59] text-white text-xs h-8 font-semibold"
+                >
+                  Convert to Client
+                </Button>
+              )}
+              <Button size="sm" onClick={() => setViewingItem(null)} className="text-xs h-8">
+                Close
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {/* Status Update Modal */}
       {selectedLead && (
