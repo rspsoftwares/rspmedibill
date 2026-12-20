@@ -266,10 +266,10 @@ export function SupplierRegistrationWizard({
   const [pinSuggestionNote, setPinSuggestionNote] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
-  const [provisioningRequestKey] = useState(() => {
+  const [provisioningRequestKey, setProvisioningRequestKey] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        const saved = sessionStorage.getItem("rsp_supplier_provisioning_request_key");
+        const saved = localStorage.getItem("rsp_supplier_provisioning_request_key") || sessionStorage.getItem("rsp_supplier_provisioning_request_key");
         if (saved && /^[0-9a-f-]{36}$/i.test(saved)) return saved;
       } catch { /* Storage may be disabled; retain this request key in memory. */ }
     }
@@ -365,9 +365,12 @@ export function SupplierRegistrationWizard({
   const handleClearDraft = () => {
     try {
       localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
+      localStorage.removeItem("rsp_supplier_provisioning_request_key");
+      sessionStorage.removeItem("rsp_supplier_provisioning_request_key");
     } catch {
       // ignore
     }
+    setProvisioningRequestKey(crypto.randomUUID());
     setForm(DEFAULT_DRAFT());
     setLogoFile(null);
     setLogoLocalPreview("");
@@ -557,7 +560,16 @@ export function SupplierRegistrationWizard({
         else resolvedLogoUrl = uploaded.publicUrl;
       }
 
-      try { sessionStorage.setItem("rsp_supplier_provisioning_request_key", provisioningRequestKey); } catch { /* request id also remains in component state */ }
+      try {
+        // Persist the exact registration payload (including an uploaded logo URL) and non-secret request UUID, never any temporary password.
+        const retryDraft: SupplierDraftState = resolvedLogoUrl && form.logoMode === "upload"
+          ? { ...form, logoMode: "url", logoUrlInput: resolvedLogoUrl }
+          : form;
+        localStorage.setItem(SUPPLIER_DRAFT_STORAGE_KEY, JSON.stringify(retryDraft));
+        if (retryDraft !== form) setForm(retryDraft);
+        localStorage.setItem("rsp_supplier_provisioning_request_key", provisioningRequestKey);
+        sessionStorage.setItem("rsp_supplier_provisioning_request_key", provisioningRequestKey);
+      } catch { /* Request can still proceed in this component; the temporary password is never stored here. */ }
       const provisioned = await provisionSupplierErpAccount({
         idempotencyKey: provisioningRequestKey,
         companyName: form.companyName.trim(),
@@ -585,6 +597,7 @@ export function SupplierRegistrationWizard({
 
       try {
         localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
+        localStorage.removeItem("rsp_supplier_provisioning_request_key");
         sessionStorage.removeItem("rsp_supplier_provisioning_request_key");
       } catch {
         // Ignore local cleanup failures; registration is persisted in Supplier tables.
@@ -600,7 +613,9 @@ export function SupplierRegistrationWizard({
         email: form.email.trim(),
         temporaryPassword: provisioned.temporary_password,
       });
-      toast.success("Supplier ERP account created. Copy the one-time temporary password now.");
+      toast.success(provisioned.credential_recovered
+        ? "Supplier temporary password recovered for the same pending first-login request. Copy it now."
+        : "Supplier ERP account created. Copy the one-time temporary password now.");
     } catch (e: any) {
       toast.error(`Failed to create supplier account: ${e.message}`);
     } finally {

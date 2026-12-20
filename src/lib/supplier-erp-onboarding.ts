@@ -31,6 +31,7 @@ export interface SupplierProvisioningResult {
   login_mobile?: string;
   temporary_password?: string | null;
   already_provisioned?: boolean;
+  credential_recovered?: boolean;
   message?: string;
   error?: string;
 }

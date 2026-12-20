@@ -17,21 +17,21 @@ function normalizeMobile(value: unknown): string {
   return String(value ?? "").replace(/\D/g, "");
 }
 
-function generateTemporaryPassword(): string {
+async function deriveTemporaryPassword(requestId: string, secretHex: string): Promise<string> {
+  if (!/^[0-9a-f]{64}$/i.test(secretHex)) throw new Error("Supplier temporary-password recovery key is not configured.");
+  const secret = new Uint8Array(secretHex.match(/.{2}/g)!.map((part) => Number.parseInt(part, 16)));
+  const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`supplier-temporary-password:${requestId}`)));
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   const lower = "abcdefghjkmnpqrstuvwxyz";
   const digits = "23456789";
   const symbols = "!@#$%&*_-";
   const all = upper + lower + digits + symbols;
-  const bytes = crypto.getRandomValues(new Uint8Array(24));
-  const chars = [upper[bytes[0] % upper.length], lower[bytes[1] % lower.length], digits[bytes[2] % digits.length], symbols[bytes[3] % symbols.length]];
-  for (let i = 4; i < bytes.length; i++) chars.push(all[bytes[i] % all.length]);
-  for (let i = chars.length - 1; i > 0; i--) {
-    const b = crypto.getRandomValues(new Uint8Array(1))[0];
-    const j = b % (i + 1);
-    [chars[i], chars[j]] = [chars[j], chars[i]];
-  }
-  return chars.join("");
+  // Stable per-request HMAC derivation lets an authorized retry recover the same
+  // password after a lost response without persisting plaintext or a password hash.
+  return upper[digest[0] % upper.length] + lower[digest[1] % lower.length] +
+    digits[digest[2] % digits.length] + symbols[digest[3] % symbols.length] +
+    Array.from(digest.slice(4, 24), (byte) => all[byte % all.length]).join("");
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -60,7 +60,8 @@ serve(async (req: Request) => {
     const url = Deno.env.get("SUPABASE_URL") ?? "";
     const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-    if (!url || !anonKey || !serviceKey) return json(503, { success: false, error: "Supplier provisioning is not configured." });
+    const passwordRecoveryKey = Deno.env.get("SUPPLIER_TEMP_PASSWORD_HMAC_KEY") ?? "";
+    if (!url || !anonKey || !serviceKey || !/^[0-9a-f]{64}$/i.test(passwordRecoveryKey)) return json(503, { success: false, error: "Supplier provisioning is not configured." });
 
     const bearer = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
     if (!bearer) return json(401, { success: false, error: "Super Admin authentication required." });
@@ -115,22 +116,25 @@ serve(async (req: Request) => {
       const duplicate = reserveError?.code === "23505";
       return json(duplicate ? 409 : 400, { success: false, error: duplicate ? "A Supplier already uses this mobile, or this request key conflicts." : "Could not reserve Supplier registration." });
     }
-    if (reserved.state === "complete") {
-      return json(200, { success: true, already_provisioned: true, temporary_password: null, tenant_id: reserved.tenant_id, company_id: reserved.company_id, message: "This request is already complete. The temporary password is never replayed." });
-    }
-    if (reserved.credential_claimed) return json(200, { success: true, already_provisioned: true, temporary_password: null, message: "The one-time credential was already claimed. Use the authorized reset flow if it was lost." });
-
     const requestId = String(reserved.request_id);
     const leaseToken = crypto.randomUUID();
     const { data: leaseAcquired, error: leaseError } = await admin.rpc("fn_supplier_erp_acquire_provision_lease", {
       p_admin_id: adminId, p_request_id: requestId, p_lease_token: leaseToken,
     });
-    if (leaseError || leaseAcquired !== true) return json(409, { success: false, error: "This Supplier request is already being processed. Retry shortly." });
+    if (leaseError || leaseAcquired !== true) return json(409, {
+      success: false,
+      error: reserved.state === "complete"
+        ? "No temporary password was reissued. The request may be busy or the Supplier has already set a permanent password. Retry shortly if the first password was not delivered."
+        : "This Supplier request is already being processed. Retry shortly.",
+    });
     lease = { requestId, token: leaseToken, adminId, admin };
 
     const loginAlias = `supplier.${requestId}@internal.rspmedibill.com`;
-    const temporaryPassword = generateTemporaryPassword();
+    const temporaryPassword = await deriveTemporaryPassword(requestId, passwordRecoveryKey);
     let authUser = await findAuthUserByEmail(admin, loginAlias);
+    if (reserved.state === "complete" && !authUser) {
+      return json(409, { success: false, error: "The completed Supplier Auth identity could not be safely recovered. No replacement identity was created." });
+    }
     if (authUser) {
       const app = authUser.app_metadata ?? {};
       const userMeta = authUser.user_metadata ?? {};
@@ -142,7 +146,7 @@ serve(async (req: Request) => {
         email_confirm: true,
         app_metadata: { ...app, supplier_provisioning_id: requestId, product_edition_id: "rsp_medibill_erp", supplier_role: "supplier_owner", must_change_password: true },
       });
-      if (error) throw new Error("Could not rotate the unclaimed temporary credential during recovery.");
+      if (error) throw new Error("Could not restore the request-bound temporary credential during recovery.");
     } else {
       const { data: created, error: createError } = await admin.auth.admin.createUser({
         email: loginAlias,
@@ -169,6 +173,8 @@ serve(async (req: Request) => {
 
     return json(200, {
       success: true,
+      already_provisioned: reserved.state === "complete",
+      credential_recovered: reserved.state === "complete",
       request_id: requestId,
       tenant_id: finalized.tenant_id,
       company_id: finalized.company_id,
@@ -177,7 +183,7 @@ serve(async (req: Request) => {
       temporary_password: temporaryPassword,
       must_change_password: true,
       product_edition_id: "rsp_medibill_erp",
-      delivery: "one_time_superadmin_display",
+      delivery: reserved.state === "complete" ? "authorized_superadmin_recovery" : "one_time_superadmin_display",
     });
   } catch (error) {
     // Never log temporary passwords or request PII.

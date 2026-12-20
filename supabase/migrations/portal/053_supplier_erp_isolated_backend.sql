@@ -336,11 +336,17 @@ GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_is_superadmin() TO authenticate
 -- these routines repeat that check and bind Auth identities to one immutable request.
 CREATE FUNCTION public.fn_supplier_erp_acquire_provision_lease(p_admin_id uuid,p_request_id uuid,p_lease_token uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE v_updated integer;
+DECLARE v_updated integer; v_auth_user_id uuid;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.portal_admin_users a WHERE a.user_id=p_admin_id AND a.is_active AND a.role='super_admin') THEN RAISE EXCEPTION 'Active Super Admin required' USING ERRCODE='42501'; END IF;
-  UPDATE public.supplier_provisioning_requests SET lease_token=p_lease_token,lease_until=now()+interval '3 minutes',updated_at=now()
-  WHERE id=p_request_id AND requested_by=p_admin_id AND state IN ('reserved','auth_created') AND (lease_until IS NULL OR lease_until<=now() OR lease_token=p_lease_token);
+  SELECT auth_user_id INTO v_auth_user_id FROM public.supplier_provisioning_requests WHERE id=p_request_id AND requested_by=p_admin_id;
+  IF v_auth_user_id IS NOT NULL THEN PERFORM pg_advisory_xact_lock(hashtextextended(v_auth_user_id::text,0)); END IF;
+  UPDATE public.supplier_provisioning_requests r SET lease_token=p_lease_token,lease_until=now()+interval '3 minutes',updated_at=now()
+  WHERE r.id=p_request_id AND r.requested_by=p_admin_id
+    AND (r.state IN ('reserved','auth_created') OR (r.state='complete' AND EXISTS (
+      SELECT 1 FROM public.supplier_users u WHERE u.auth_user_id=r.auth_user_id AND u.is_active AND u.must_change_password
+    )))
+    AND (r.lease_until IS NULL OR r.lease_until<=now() OR r.lease_token=p_lease_token);
   GET DIAGNOSTICS v_updated=ROW_COUNT;
   RETURN v_updated=1;
 END;
@@ -436,11 +442,24 @@ $$;
 
 CREATE FUNCTION public.fn_supplier_erp_claim_temp_credential(p_admin_id uuid,p_request_id uuid,p_lease_token uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
-DECLARE v_claimed timestamptz;
+DECLARE v_claimed timestamptz; v_was_claimed boolean;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.portal_admin_users a WHERE a.user_id=p_admin_id AND a.is_active AND a.role='super_admin') THEN RAISE EXCEPTION 'Active Super Admin required' USING ERRCODE='42501'; END IF;
-  UPDATE public.supplier_provisioning_requests SET temporary_credential_claimed_at=now() WHERE id=p_request_id AND requested_by=p_admin_id AND state='complete' AND lease_token=p_lease_token AND lease_until>now() AND temporary_credential_claimed_at IS NULL RETURNING temporary_credential_claimed_at INTO v_claimed;
-  RETURN v_claimed IS NOT NULL;
+  SELECT temporary_credential_claimed_at IS NOT NULL INTO v_was_claimed
+  FROM public.supplier_provisioning_requests WHERE id=p_request_id AND requested_by=p_admin_id AND state='complete' AND lease_token=p_lease_token AND lease_until>now() FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE public.supplier_provisioning_requests r SET temporary_credential_claimed_at=now()
+  WHERE r.id=p_request_id AND r.requested_by=p_admin_id AND r.state='complete' AND r.lease_token=p_lease_token AND r.lease_until>now()
+    AND EXISTS (SELECT 1 FROM public.supplier_users u WHERE u.auth_user_id=r.auth_user_id AND u.is_active AND u.must_change_password)
+  RETURNING r.temporary_credential_claimed_at INTO v_claimed;
+  IF v_claimed IS NULL THEN RETURN false; END IF;
+  IF v_was_claimed THEN
+    INSERT INTO public.supplier_audit_logs(company_id,tenant_id,actor_user_id,action,entity_type,entity_id,request_id,details)
+    SELECT u.company_id,c.tenant_id,p_admin_id,'SUPPLIER_TEMP_CREDENTIAL_RECOVERED','supplier_user',u.id::text,p_request_id,'{"delivery":"one_time_superadmin_display"}'::jsonb
+    FROM public.supplier_users u JOIN public.supplier_companies c ON c.id=u.company_id
+    WHERE u.auth_user_id=(SELECT auth_user_id FROM public.supplier_provisioning_requests WHERE id=p_request_id);
+  END IF;
+  RETURN true;
 END;
 $$;
 
@@ -462,8 +481,12 @@ CREATE FUNCTION public.fn_supplier_erp_mark_password_changed(p_auth_user_id uuid
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE v_company uuid; v_tenant uuid;
 BEGIN
+  IF p_auth_user_id IS NULL THEN RETURN false; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_auth_user_id::text,0));
   UPDATE public.supplier_users u SET must_change_password=false,updated_at=now()
-  WHERE u.auth_user_id=p_auth_user_id AND u.is_active AND u.must_change_password AND EXISTS (
+  WHERE u.auth_user_id=p_auth_user_id AND u.is_active AND u.must_change_password
+    AND NOT EXISTS (SELECT 1 FROM public.supplier_provisioning_requests r WHERE r.auth_user_id=p_auth_user_id AND r.lease_until>now())
+    AND EXISTS (
     SELECT 1 FROM public.supplier_companies c JOIN public.supplier_tenants t ON t.id=c.tenant_id
     WHERE c.id=u.company_id AND c.status IN ('trial','demo','active') AND t.status='active'
   ) RETURNING u.company_id INTO v_company;
