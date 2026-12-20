@@ -108,6 +108,7 @@ CREATE TABLE public.supplier_provisioning_requests (
   company_id uuid REFERENCES public.supplier_companies(id) ON DELETE RESTRICT,
   owner_user_id uuid REFERENCES public.supplier_users(id) ON DELETE RESTRICT,
   auth_user_id uuid, temporary_credential_claimed_at timestamptz,
+  temporary_credential_version integer NOT NULL DEFAULT 0 CHECK (temporary_credential_version >= 0),
   lease_token uuid, lease_until timestamptz,
   last_error_code text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (temporary_credential_claimed_at IS NULL OR state = 'complete')
@@ -382,7 +383,7 @@ BEGIN
     IF v_req.request_hash <> p_request_hash OR v_req.requested_by <> p_admin_id THEN
       RAISE EXCEPTION 'Idempotency key conflicts with another request' USING ERRCODE='23505';
     END IF;
-    RETURN jsonb_build_object('request_id',v_req.id,'state',v_req.state,'tenant_id',v_req.tenant_id,'company_id',v_req.company_id,'owner_user_id',v_req.owner_user_id,'credential_claimed',v_req.temporary_credential_claimed_at IS NOT NULL);
+    RETURN jsonb_build_object('request_id',v_req.id,'state',v_req.state,'tenant_id',v_req.tenant_id,'company_id',v_req.company_id,'owner_user_id',v_req.owner_user_id,'credential_claimed',v_req.temporary_credential_claimed_at IS NOT NULL,'credential_version',v_req.temporary_credential_version);
   END IF;
   IF EXISTS (SELECT 1 FROM public.supplier_companies WHERE owner_mobile=v_mobile OR (nullif(btrim(p_request_data->>'email'),'') IS NOT NULL AND lower(owner_email)=lower(btrim(p_request_data->>'email'))) OR (nullif(btrim(p_request_data->>'gstin'),'') IS NOT NULL AND upper(gstin)=upper(btrim(p_request_data->>'gstin')))) OR EXISTS (SELECT 1 FROM public.supplier_users WHERE mobile=v_mobile) THEN
     RAISE EXCEPTION 'A Supplier account already uses this mobile, email, or GSTIN' USING ERRCODE='23505';
@@ -390,7 +391,7 @@ BEGIN
   INSERT INTO public.supplier_provisioning_requests(idempotency_key,request_hash,request_data,requested_by)
   VALUES (p_idempotency_key,p_request_hash,p_request_data || jsonb_build_object('mobile',v_mobile),p_admin_id)
   RETURNING * INTO v_req;
-  RETURN jsonb_build_object('request_id',v_req.id,'state',v_req.state,'credential_claimed',false);
+  RETURN jsonb_build_object('request_id',v_req.id,'state',v_req.state,'credential_claimed',false,'credential_version',v_req.temporary_credential_version);
 END;
 $$;
 
@@ -440,7 +441,26 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION public.fn_supplier_erp_claim_temp_credential(p_admin_id uuid,p_request_id uuid,p_lease_token uuid)
+CREATE FUNCTION public.fn_supplier_erp_regenerate_temp_credential(p_admin_id uuid,p_request_id uuid,p_lease_token uuid)
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+DECLARE v_version integer; v_company uuid; v_tenant uuid; v_owner uuid;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.portal_admin_users a WHERE a.user_id=p_admin_id AND a.is_active AND a.role='super_admin') THEN RAISE EXCEPTION 'Active Super Admin required' USING ERRCODE='42501'; END IF;
+  UPDATE public.supplier_provisioning_requests r
+  SET temporary_credential_version=r.temporary_credential_version+1,updated_at=now()
+  WHERE r.id=p_request_id AND r.requested_by=p_admin_id AND r.state='complete'
+    AND r.temporary_credential_claimed_at IS NOT NULL AND r.lease_token=p_lease_token AND r.lease_until>now()
+    AND EXISTS (SELECT 1 FROM public.supplier_users u WHERE u.auth_user_id=r.auth_user_id AND u.is_active AND u.must_change_password)
+  RETURNING r.temporary_credential_version,r.company_id,r.tenant_id,r.owner_user_id
+  INTO v_version,v_company,v_tenant,v_owner;
+  IF v_version IS NULL THEN RETURN NULL; END IF;
+  INSERT INTO public.supplier_audit_logs(company_id,tenant_id,actor_user_id,action,entity_type,entity_id,request_id,details)
+  VALUES(v_company,v_tenant,p_admin_id,'SUPPLIER_TEMP_CREDENTIAL_REGENERATED','supplier_user',v_owner::text,p_request_id,jsonb_build_object('credential_version',v_version));
+  RETURN v_version;
+END;
+$$;
+
+CREATE FUNCTION public.fn_supplier_erp_claim_temp_credential(p_admin_id uuid,p_request_id uuid,p_lease_token uuid,p_regeneration boolean DEFAULT false)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 DECLARE v_claimed timestamptz; v_was_claimed boolean;
 BEGIN
@@ -453,7 +473,7 @@ BEGIN
     AND EXISTS (SELECT 1 FROM public.supplier_users u WHERE u.auth_user_id=r.auth_user_id AND u.is_active AND u.must_change_password)
   RETURNING r.temporary_credential_claimed_at INTO v_claimed;
   IF v_claimed IS NULL THEN RETURN false; END IF;
-  IF v_was_claimed THEN
+  IF v_was_claimed AND NOT p_regeneration THEN
     INSERT INTO public.supplier_audit_logs(company_id,tenant_id,actor_user_id,action,entity_type,entity_id,request_id,details)
     SELECT u.company_id,c.tenant_id,p_admin_id,'SUPPLIER_TEMP_CREDENTIAL_RECOVERED','supplier_user',u.id::text,p_request_id,'{"delivery":"one_time_superadmin_display"}'::jsonb
     FROM public.supplier_users u JOIN public.supplier_companies c ON c.id=u.company_id
@@ -502,14 +522,16 @@ REVOKE ALL ON FUNCTION public.fn_supplier_erp_acquire_provision_lease(uuid,uuid,
 REVOKE ALL ON FUNCTION public.fn_supplier_erp_release_provision_lease(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.fn_supplier_erp_reserve_provision(uuid,text,text,jsonb) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.fn_supplier_erp_finalize_provision(uuid,uuid,uuid,uuid,text) FROM PUBLIC,anon,authenticated;
-REVOKE ALL ON FUNCTION public.fn_supplier_erp_claim_temp_credential(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.fn_supplier_erp_regenerate_temp_credential(uuid,uuid,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.fn_supplier_erp_claim_temp_credential(uuid,uuid,uuid,boolean) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.fn_supplier_erp_check_login_rate_limit(text,integer,integer) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.fn_supplier_erp_mark_password_changed(uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_acquire_provision_lease(uuid,uuid,uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_release_provision_lease(uuid,uuid,uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_reserve_provision(uuid,text,text,jsonb) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_finalize_provision(uuid,uuid,uuid,uuid,text) TO service_role;
-GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_claim_temp_credential(uuid,uuid,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_regenerate_temp_credential(uuid,uuid,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_claim_temp_credential(uuid,uuid,uuid,boolean) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_check_login_rate_limit(text,integer,integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.fn_supplier_erp_mark_password_changed(uuid) TO service_role;
 

@@ -265,6 +265,7 @@ export function SupplierRegistrationWizard({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [pinSuggestionNote, setPinSuggestionNote] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
+  const [regeneratingTempPassword, setRegeneratingTempPassword] = useState(false);
   const submitLockRef = useRef(false);
   const [provisioningRequestKey, setProvisioningRequestKey] = useState(() => {
     if (typeof window !== "undefined") {
@@ -283,6 +284,7 @@ export function SupplierRegistrationWizard({
   // The temporary password exists only in component memory and is cleared on close.
   const [createdResult, setCreatedResult] = useState<{
     requestId: string;
+    idempotencyKey: string;
     supplierId: string;
     tenantId: string;
     companyName: string;
@@ -595,16 +597,9 @@ export function SupplierRegistrationWizard({
         throw new Error(provisioned.error || provisioned.message || "No new one-time temporary password was issued. Retry only with the same request or use Super Admin recovery.");
       }
 
-      try {
-        localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
-        localStorage.removeItem("rsp_supplier_provisioning_request_key");
-        sessionStorage.removeItem("rsp_supplier_provisioning_request_key");
-      } catch {
-        // Ignore local cleanup failures; registration is persisted in Supplier tables.
-      }
-
       setCreatedResult({
         requestId: provisioned.request_id || provisioningRequestKey,
+        idempotencyKey: provisioningRequestKey,
         supplierId: provisioned.company_id,
         tenantId: provisioned.tenant_id,
         companyName: form.companyName.trim(),
@@ -621,6 +616,56 @@ export function SupplierRegistrationWizard({
     } finally {
       submitLockRef.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const handleCloseCreated = () => {
+    try {
+      localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
+      localStorage.removeItem("rsp_supplier_provisioning_request_key");
+      sessionStorage.removeItem("rsp_supplier_provisioning_request_key");
+    } catch { /* The account is already created; local cleanup is best-effort. */ }
+    onSuccess();
+    onCancel();
+  };
+
+  const handleRegenerateTempPassword = async () => {
+    if (!createdResult || regeneratingTempPassword) return;
+    setRegeneratingTempPassword(true);
+    try {
+      const cleanPhone = form.mobile.replace(/\D/g, "").slice(-10);
+      const regenerated = await provisionSupplierErpAccount({
+        idempotencyKey: createdResult.idempotencyKey,
+        regenerateTemporaryPassword: true,
+        companyName: form.companyName.trim(),
+        ownerName: form.ownerName.trim(),
+        mobile: cleanPhone,
+        email: form.email.trim(),
+        gstin: form.gstin.trim().toUpperCase(),
+        drugLicenseNo: form.drugLicenseNo.trim(),
+        companyPan: form.companyPan.trim().toUpperCase(),
+        logoUrl: form.logoMode === "url" ? form.logoUrlInput.trim() : "",
+        address: [form.addressLine1.trim(), form.addressLine2.trim()].filter(Boolean).join(", "),
+        city: form.city.trim(),
+        district: form.district.trim(),
+        state: form.state.trim(),
+        pincode: form.pincode.trim(),
+        planId: form.planId,
+        accountStatus: form.accountStatus,
+        startDate: form.startDate,
+        expiryDate: form.expiryDate,
+        entitlements: {},
+      });
+      if (!regenerated.success || !regenerated.credential_regenerated || !regenerated.temporary_password) {
+        throw new Error(regenerated.error || regenerated.message || "Password regeneration was not approved; the Supplier may have completed first login.");
+      }
+      setCreatedResult((current) => current ? { ...current, temporaryPassword: regenerated.temporary_password! } : current);
+      setCopiedTempPassword(false);
+      toast.success("New temporary password generated. The previous temporary password is no longer valid.");
+    } catch (error) {
+      toast.error(`Could not regenerate temporary password: ${error instanceof Error ? error.message : "Request failed."}`);
+    } finally {
+      setRegeneratingTempPassword(false);
     }
   };
 
@@ -662,10 +707,15 @@ export function SupplierRegistrationWizard({
               {copiedTempPassword ? "Copied" : "Copy"}
             </Button>
           </div>
-          <p className="text-[10px] text-amber-900">This value is not saved to the Supplier database or browser storage. Closing this screen clears it; recovery requires an authorized password reset.</p>
+          <p className="text-[10px] text-amber-900">This value is not saved to the Supplier database or browser storage. Keep this screen open until the Supplier receives it; the request key enables recovery if the response is lost.</p>
+          <Button type="button" variant="outline" className="bg-white" disabled={regeneratingTempPassword} onClick={handleRegenerateTempPassword}>
+            {regeneratingTempPassword ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <KeyRound className="mr-2 h-4 w-4" />}
+            Regenerate temporary password
+          </Button>
+          <p className="text-[10px] text-amber-900">Regeneration invalidates the previous temporary password and is allowed only while first-password change is pending. It is recorded in the Supplier audit log.</p>
         </div>
         <div className="flex justify-end pt-2">
-          <Button type="button" onClick={() => { onSuccess(); onCancel(); }} className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs h-9">Done &amp; Close</Button>
+          <Button type="button" onClick={handleCloseCreated} className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs h-9">Done &amp; Close</Button>
         </div>
       </div>
     );

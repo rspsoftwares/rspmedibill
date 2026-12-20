@@ -20,6 +20,7 @@ export interface SupplierProvisioningInput {
   startDate: string;
   expiryDate: string;
   entitlements?: Record<string, unknown>;
+  regenerateTemporaryPassword?: boolean;
 }
 
 export interface SupplierProvisioningResult {
@@ -32,6 +33,7 @@ export interface SupplierProvisioningResult {
   temporary_password?: string | null;
   already_provisioned?: boolean;
   credential_recovered?: boolean;
+  credential_regenerated?: boolean;
   message?: string;
   error?: string;
 }
@@ -59,6 +61,7 @@ export async function provisionSupplierErpAccount(input: SupplierProvisioningInp
       start_date: input.startDate,
       expiry_date: input.expiryDate,
       entitlements: input.entitlements ?? {},
+      regenerate_temporary_password: input.regenerateTemporaryPassword === true,
     },
   });
   if (error) return { success: false, error: error.message || "Supplier provisioning request failed." };

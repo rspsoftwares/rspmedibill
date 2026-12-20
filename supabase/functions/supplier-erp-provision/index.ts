@@ -17,18 +17,19 @@ function normalizeMobile(value: unknown): string {
   return String(value ?? "").replace(/\D/g, "");
 }
 
-async function deriveTemporaryPassword(requestId: string, secretHex: string): Promise<string> {
+async function deriveTemporaryPassword(requestId: string, credentialVersion: number, secretHex: string): Promise<string> {
   if (!/^[0-9a-f]{64}$/i.test(secretHex)) throw new Error("Supplier temporary-password recovery key is not configured.");
   const secret = new Uint8Array(secretHex.match(/.{2}/g)!.map((part) => Number.parseInt(part, 16)));
   const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`supplier-temporary-password:${requestId}`)));
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`supplier-temporary-password:${requestId}:${credentialVersion}`)));
   const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   const lower = "abcdefghjkmnpqrstuvwxyz";
   const digits = "23456789";
   const symbols = "!@#$%&*_-";
   const all = upper + lower + digits + symbols;
-  // Stable per-request HMAC derivation lets an authorized retry recover the same
-  // password after a lost response without persisting plaintext or a password hash.
+  // Stable per-request/version HMAC derivation lets an authorized retry recover
+  // the same password after a lost response; explicit regeneration increments the
+  // version. Plaintext and password hashes are never persisted by this function.
   return upper[digest[0] % upper.length] + lower[digest[1] % lower.length] +
     digits[digest[2] % digits.length] + symbols[digest[3] % symbols.length] +
     Array.from(digest.slice(4, 24), (byte) => all[byte % all.length]).join("");
@@ -117,6 +118,10 @@ serve(async (req: Request) => {
       return json(duplicate ? 409 : 400, { success: false, error: duplicate ? "A Supplier already uses this mobile, or this request key conflicts." : "Could not reserve Supplier registration." });
     }
     const requestId = String(reserved.request_id);
+    const regeneratePassword = body.regenerate_temporary_password === true;
+    if (regeneratePassword && (reserved.state !== "complete" || !reserved.credential_claimed)) {
+      return json(409, { success: false, error: "A temporary password can be regenerated only for an already-provisioned request." });
+    }
     const leaseToken = crypto.randomUUID();
     const { data: leaseAcquired, error: leaseError } = await admin.rpc("fn_supplier_erp_acquire_provision_lease", {
       p_admin_id: adminId, p_request_id: requestId, p_lease_token: leaseToken,
@@ -130,7 +135,17 @@ serve(async (req: Request) => {
     lease = { requestId, token: leaseToken, adminId, admin };
 
     const loginAlias = `supplier.${requestId}@internal.rspmedibill.com`;
-    const temporaryPassword = await deriveTemporaryPassword(requestId, passwordRecoveryKey);
+    let credentialVersion = Number(reserved.credential_version ?? 0);
+    if (regeneratePassword) {
+      const { data: nextVersion, error: regenerateError } = await admin.rpc("fn_supplier_erp_regenerate_temp_credential", {
+        p_admin_id: adminId, p_request_id: requestId, p_lease_token: leaseToken,
+      });
+      if (regenerateError || !Number.isInteger(nextVersion) || nextVersion <= credentialVersion) {
+        return json(409, { success: false, error: "The Supplier is not awaiting a first password change; no temporary password was regenerated." });
+      }
+      credentialVersion = nextVersion;
+    }
+    const temporaryPassword = await deriveTemporaryPassword(requestId, credentialVersion, passwordRecoveryKey);
     let authUser = await findAuthUserByEmail(admin, loginAlias);
     if (reserved.state === "complete" && !authUser) {
       return json(409, { success: false, error: "The completed Supplier Auth identity could not be safely recovered. No replacement identity was created." });
@@ -167,14 +182,15 @@ serve(async (req: Request) => {
     });
     if (finalizeError || finalized?.state !== "complete") throw new Error("Supplier records could not be finalized; the request is recoverable by retrying with the same request key.");
     const { data: claimed, error: claimError } = await admin.rpc("fn_supplier_erp_claim_temp_credential", {
-      p_admin_id: adminId, p_request_id: requestId, p_lease_token: leaseToken,
+      p_admin_id: adminId, p_request_id: requestId, p_lease_token: leaseToken, p_regeneration: regeneratePassword,
     });
-    if (claimError || claimed !== true) return json(409, { success: true, already_provisioned: true, temporary_password: null, tenant_id: finalized.tenant_id, company_id: finalized.company_id, message: "Provisioning completed, but the one-time password was already claimed. Use the authorized reset flow." });
+    if (claimError || claimed !== true) return json(409, { success: false, already_provisioned: true, temporary_password: null, tenant_id: finalized.tenant_id, company_id: finalized.company_id, message: "Provisioning completed, but the temporary credential claim failed. Retry with the same request key while first-password change is pending." });
 
     return json(200, {
       success: true,
       already_provisioned: reserved.state === "complete",
-      credential_recovered: reserved.state === "complete",
+      credential_recovered: reserved.state === "complete" && !regeneratePassword,
+      credential_regenerated: regeneratePassword,
       request_id: requestId,
       tenant_id: finalized.tenant_id,
       company_id: finalized.company_id,
@@ -183,7 +199,9 @@ serve(async (req: Request) => {
       temporary_password: temporaryPassword,
       must_change_password: true,
       product_edition_id: "rsp_medibill_erp",
-      delivery: reserved.state === "complete" ? "authorized_superadmin_recovery" : "one_time_superadmin_display",
+      delivery: regeneratePassword
+        ? "authorized_superadmin_regeneration"
+        : reserved.state === "complete" ? "authorized_superadmin_recovery" : "one_time_superadmin_display",
     });
   } catch (error) {
     // Never log temporary passwords or request PII.
