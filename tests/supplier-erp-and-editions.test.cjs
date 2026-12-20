@@ -61,6 +61,18 @@ test("Product Edition compatibility & future edition disabled", () => {
   assert.deepEqual(compatErp.map((p) => p.id), ["basic_monthly", "enterprise_yearly"]);
 });
 
+test("Supplier route fails closed when the active account has no Supplier ERP edition", () => {
+  const supplierRoute = fs.readFileSync(
+    path.resolve(__dirname, "../src/routes/supplier/route.tsx"),
+    "utf8",
+  );
+  assert.match(
+    supplierRoute,
+    /if\s*\(edition\s*!==\s*"rsp_medibill_erp"\)\s*\{\s*throw redirect\(\{\s*to:\s*"\/"\s*\}\);/s,
+  );
+  assert.match(supplierRoute, /Supplier table access must still be enforced by RLS/);
+});
+
 test("Subscription expiry & feature entitlement enforcement", () => {
   const past = new Date(Date.now() - 86400_000).toISOString();
   const expiredSnap = editions.evaluateSubscriptionAccess({

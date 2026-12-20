@@ -94,14 +94,13 @@ export async function syncSupplierCompanyFromSupabase(
     return {
       company: {
         id: company.id,
-        clientId: company.client_id,
         tenantId: company.tenant_id,
         productEditionId: "rsp_medibill_erp",
         companyName: company.company_name,
         ownerName: company.owner_name,
         contactPerson: company.contact_person,
-        mobile: company.mobile,
-        email: company.email,
+        mobile: company.owner_mobile,
+        email: company.owner_email,
         gstin: company.gstin,
         drugLicenseNo: company.drug_license_no,
         panNo: company.pan_no,

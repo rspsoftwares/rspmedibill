@@ -1,0 +1,8 @@
+# Supplier-only Edge Function gateway configuration.
+# supplier-erp-login must accept anonymous login requests but validates credentials/rate limits
+# internally; supplier-erp-provision must require an authenticated JWT and repeats Super Admin checks.
+[functions.supplier-erp-login]
+verify_jwt = false
+
+[functions.supplier-erp-provision]
+verify_jwt = true

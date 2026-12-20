@@ -5,7 +5,7 @@ import { listTenants } from "@/lib/tenant";
 
 export const Route = createFileRoute("/supplier")({
   beforeLoad: async ({ location }) => {
-    if (location.pathname.startsWith("/supplier/activate")) {
+    if (location.pathname.startsWith("/supplier/activate") || location.pathname.startsWith("/supplier/login")) {
       return;
     }
     if (typeof window !== "undefined") {
@@ -15,7 +15,9 @@ export const Route = createFileRoute("/supplier")({
       }
       const tenant = listTenants().find((t) => t.id === user.tenantId);
       const edition = user.productEditionId || tenant?.productEditionId;
-      if (edition && edition !== "rsp_medibill_erp") {
+      // Fail closed: a missing edition is not proof of Supplier ERP access.
+      // This is a UI guard only; Supplier table access must still be enforced by RLS.
+      if (edition !== "rsp_medibill_erp") {
         throw redirect({ to: "/" });
       }
     }
@@ -25,7 +27,7 @@ export const Route = createFileRoute("/supplier")({
 
 function SupplierRouteShell() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  if (pathname.startsWith("/supplier/activate")) {
+  if (pathname.startsWith("/supplier/activate") || pathname.startsWith("/supplier/login")) {
     return <Outlet />;
   }
   return (

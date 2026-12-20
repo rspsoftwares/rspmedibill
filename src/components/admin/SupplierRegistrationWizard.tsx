@@ -38,7 +38,6 @@ import {
   type ReferralPartner,
   type SubscriptionPlan,
   type WorkingLocation,
-  createClient,
 } from "@/lib/admin-partner-supabase";
 import {
   DEFAULT_ENTITLEMENTS,
@@ -48,15 +47,9 @@ import {
   type SubscriptionFeatureEntitlements,
   type SubscriptionTier,
 } from "@/lib/editions-plans";
-import { buildNewTenant, injectTenants, listTenants, seedNewTenantStore } from "@/lib/tenant";
-import { sb_insertTenant } from "@/lib/tenant-supabase";
-import { createInitialSupplierErpState, saveSupplierErpState } from "@/lib/supplier-erp-store";
-import {
-  checkSupplierDuplicates,
-  sendSupplierActivationInvite,
-  uploadSupplierLogoToStorage,
-} from "@/lib/superadmin-dashboard";
+import { uploadSupplierLogoToStorage } from "@/lib/superadmin-dashboard";
 import { toast } from "sonner";
+import { provisionSupplierErpAccount } from "@/lib/supplier-erp-onboarding";
 
 export const SUPPLIER_DRAFT_STORAGE_KEY = "rsp_supplier_registration_draft_v1";
 
@@ -242,7 +235,6 @@ interface SupplierRegistrationWizardProps {
 }
 
 export function SupplierRegistrationWizard({
-  existingClients,
   partners,
   plans,
   locations,
@@ -274,25 +266,32 @@ export function SupplierRegistrationWizard({
   const [pinSuggestionNote, setPinSuggestionNote] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const submitLockRef = useRef(false);
+  const [provisioningRequestKey] = useState(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = sessionStorage.getItem("rsp_supplier_provisioning_request_key");
+        if (saved && /^[0-9a-f-]{36}$/i.test(saved)) return saved;
+      } catch { /* Storage may be disabled; retain this request key in memory. */ }
+    }
+    return crypto.randomUUID();
+  });
 
   const [stateSearch, setStateSearch] = useState("");
   const [districtSearch, setDistrictSearch] = useState("");
   const [citySearch, setCitySearch] = useState("");
 
-  // Post-Creation Success Screen State (Zero passwords exposed!)
+  // The temporary password exists only in component memory and is cleared on close.
   const [createdResult, setCreatedResult] = useState<{
-    clientId: string;
+    requestId: string;
     supplierId: string;
     tenantId: string;
     companyName: string;
     ownerName: string;
     mobile: string;
     email: string;
-    activationStatus: string;
-    emailDispatched: boolean;
-    activationUrl?: string;
+    temporaryPassword: string;
   } | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedTempPassword, setCopiedTempPassword] = useState(false);
 
   const erpPlans = useMemo(
     () => getCompatiblePlans(plans, "rsp_medibill_erp"),
@@ -495,23 +494,9 @@ export function SupplierRegistrationWizard({
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) return false;
 
-    setCheckingDupes(true);
-    try {
-      const dupe = await checkSupplierDuplicates({
-        mobile: form.mobile,
-        email: form.email,
-        gstin: form.gstin,
-        existingClients,
-      });
-      setDuplicateErrors(dupe.messages);
-      if (dupe.hasDuplicate) {
-        toast.error("Duplicate mobile, email, or GSTIN detected.");
-        return false;
-      }
-    } finally {
-      setCheckingDupes(false);
-    }
-
+    // Final normalized uniqueness validation is enforced transactionally by Supplier-only provisioning RPCs.
+    setDuplicateErrors([]);
+    setCheckingDupes(false);
     return true;
   };
 
@@ -561,148 +546,61 @@ export function SupplierRegistrationWizard({
     submitLockRef.current = true;
     setSubmitting(true);
     try {
-      // 1. Final duplicate guard
-      const dupe = await checkSupplierDuplicates({
-        mobile: form.mobile,
-        email: form.email,
-        gstin: form.gstin,
-        existingClients,
-      });
-      if (dupe.hasDuplicate) {
-        setDuplicateErrors(dupe.messages);
-        toast.error(dupe.messages[0]);
-        updateField("step", 1);
-        return;
-      }
-
+      // Duplicate phone/email/GSTIN checks are enforced atomically by the Supplier-only database RPC.
       const cleanPhone = form.mobile.replace(/\D/g, "").slice(-10);
-      const supplierId = `SUP-${Date.now().toString().slice(-6)}`;
-
-      const newTenant = buildNewTenant({
-        name: form.companyName.trim(),
-        type: "Medical",
-        adminName: form.ownerName.trim(),
-        adminPhone: cleanPhone,
-      });
-      newTenant.businessTypeId = "supplier_distributor";
-      newTenant.productEditionId = "rsp_medibill_erp";
-      newTenant.planId = form.planId;
-      newTenant.subscriptionStatus = form.accountStatus === "active" ? "active" : "trial";
-      newTenant.subscriptionExpiresAt = new Date(form.expiryDate).toISOString();
-      newTenant.companyId = supplierId;
-
-      const tenantId = newTenant.id;
-
-      // 2. Upload logo to storage if file selected
+      const fullAddress = [form.addressLine1.trim(), form.addressLine2.trim()].filter(Boolean).join(", ");
       let resolvedLogoUrl = form.logoMode === "url" ? form.logoUrlInput.trim() : "";
       if (form.logoMode === "upload" && logoFile) {
-        const uploaded = await uploadSupplierLogoToStorage(logoFile, tenantId);
-        if (uploaded.error) {
-          toast.warning(uploaded.error);
-        } else {
-          resolvedLogoUrl = uploaded.publicUrl;
-        }
+        // Supplier-only storage path keyed by this idempotency request; no Retailer records are touched.
+        const uploaded = await uploadSupplierLogoToStorage(logoFile, provisioningRequestKey);
+        if (uploaded.error) toast.warning(uploaded.error);
+        else resolvedLogoUrl = uploaded.publicUrl;
       }
 
-      // 3. Persist tenant cleanly (without any password)
-      try {
-        await sb_insertTenant(newTenant);
-      } catch {
-        // Offline / local fallback still initializes tenant
-      }
-      seedNewTenantStore(newTenant);
-      injectTenants([...listTenants(), newTenant]);
-
-      const fullAddress = [form.addressLine1.trim(), form.addressLine2.trim()]
-        .filter(Boolean)
-        .join(", ");
-
-      const erpState = createInitialSupplierErpState({
-        companyId: supplierId,
-        tenantId,
+      try { sessionStorage.setItem("rsp_supplier_provisioning_request_key", provisioningRequestKey); } catch { /* request id also remains in component state */ }
+      const provisioned = await provisionSupplierErpAccount({
+        idempotencyKey: provisioningRequestKey,
         companyName: form.companyName.trim(),
         ownerName: form.ownerName.trim(),
         mobile: cleanPhone,
         email: form.email.trim(),
         gstin: form.gstin.trim().toUpperCase(),
         drugLicenseNo: form.drugLicenseNo.trim(),
+        companyPan: form.companyPan.trim().toUpperCase(),
+        logoUrl: resolvedLogoUrl,
         address: fullAddress,
-        state: form.state.trim(),
-        district: form.district.trim(),
         city: form.city.trim(),
+        district: form.district.trim(),
+        state: form.state.trim(),
         pincode: form.pincode.trim(),
+        planId: form.planId,
+        accountStatus: form.accountStatus,
+        startDate: form.startDate,
+        expiryDate: form.expiryDate,
+        entitlements: {},
       });
-      saveSupplierErpState(erpState);
-
-      // 4. Create Client record in Super Admin directory
-      const createdClient = await createClient(
-        {
-          tenant_id: tenantId,
-          shop_name: form.companyName.trim(),
-          owner_name: form.ownerName.trim(),
-          contact_person: form.contactPerson.trim() || undefined,
-          phone: cleanPhone,
-          email: form.email.trim(),
-          address: fullAddress,
-          city: form.city.trim(),
-          district: form.district.trim(),
-          state: form.state.trim(),
-          pincode: form.pincode.trim(),
-          business_type: "supplier_distributor",
-          business_type_id: "supplier_distributor",
-          product_edition_id: "rsp_medibill_erp",
-          gst_no: form.gstin.trim().toUpperCase() || undefined,
-          drug_license_no: form.drugLicenseNo.trim() || undefined,
-          company_pan: form.companyPan.trim().toUpperCase() || undefined,
-          logo_url: resolvedLogoUrl || undefined,
-          partner_id: form.partnerId !== "none" ? form.partnerId : undefined,
-          plan_id: form.planId,
-          subscription_start_date: form.startDate,
-          subscription_expiry_date: form.expiryDate,
-          trial_days: form.trialDays,
-          renewal_status: form.accountStatus === "active" ? "auto_renew" : "trial",
-          admin_notes: form.adminNotes.trim() || undefined,
-        },
-        "admin",
-        "Main Admin"
-      );
-
-      // 5. Trigger Passwordless Activation Invite (Edge Function)
-      const inviteRes = await sendSupplierActivationInvite({
-        clientId: createdClient.id,
-        tenantId,
-        companyId: supplierId,
-        companyName: form.companyName.trim(),
-        ownerName: form.ownerName.trim(),
-        mobile: cleanPhone,
-        email: form.email.trim(),
-      });
+      if (!provisioned.success || !provisioned.temporary_password || !provisioned.company_id || !provisioned.tenant_id) {
+        throw new Error(provisioned.error || provisioned.message || "No new one-time temporary password was issued. Retry only with the same request or use Super Admin recovery.");
+      }
 
       try {
         localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
+        sessionStorage.removeItem("rsp_supplier_provisioning_request_key");
       } catch {
-        // ignore
+        // Ignore local cleanup failures; registration is persisted in Supplier tables.
       }
 
       setCreatedResult({
-        clientId: createdClient.id,
-        supplierId,
-        tenantId,
+        requestId: provisioned.request_id || provisioningRequestKey,
+        supplierId: provisioned.company_id,
+        tenantId: provisioned.tenant_id,
         companyName: form.companyName.trim(),
         ownerName: form.ownerName.trim(),
         mobile: cleanPhone,
         email: form.email.trim(),
-        activationStatus: inviteRes.activationStatus || (inviteRes.emailDispatched ? "invited" : "pending_activation"),
-        emailDispatched: inviteRes.emailDispatched,
-        activationUrl: inviteRes.activationUrl,
+        temporaryPassword: provisioned.temporary_password,
       });
-
-      toast.success(
-        inviteRes.emailDispatched
-          ? `Supplier ${createdClient.id} created & activation email sent!`
-          : `Supplier ${createdClient.id} created! Share the onboarding link with owner.`
-      );
-      onSuccess(createdClient);
+      toast.success("Supplier ERP account created. Copy the one-time temporary password now.");
     } catch (e: any) {
       toast.error(`Failed to create supplier account: ${e.message}`);
     } finally {
@@ -715,86 +613,44 @@ export function SupplierRegistrationWizard({
   const activeLogoPreview =
     form.logoMode === "upload" ? logoLocalPreview : form.logoUrlInput.trim();
 
-  // ── SUCCESS SUMMARY VIEW (Post-Creation) ──
+  // ── SUCCESS SUMMARY VIEW: one-time temporary credential ──
   if (createdResult) {
     return (
       <div className="space-y-4 py-2 text-xs">
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-start gap-3">
           <CheckCircle2 className="h-6 w-6 text-[#00A86B] shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Supplier ERP Account Created Successfully
-            </h3>
+            <h3 className="text-sm font-bold text-slate-900">Supplier ERP Auth account created</h3>
             <p className="text-[11px] text-slate-600 mt-0.5">
-              Zero default passwords were created. The supplier owner sets their own strong
-              password during self-service activation.
+              Give this temporary password securely to the Supplier owner. It is shown once and the owner must replace it before entering ERP.
             </p>
           </div>
         </div>
-
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
-          <div className="flex justify-between">
-            <span className="text-slate-500">Client ID</span>
-            <span className="font-mono font-bold text-slate-900">{createdResult.clientId}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Supplier / Company ID</span>
-            <span className="font-mono font-bold text-[#003B6F]">{createdResult.supplierId}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Tenant ID</span>
-            <span className="font-mono font-bold text-slate-800">{createdResult.tenantId}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Login Mobile Identifier</span>
-            <span className="font-mono font-bold text-slate-900">{createdResult.mobile}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-slate-500">Invitation Email</span>
-            <span className="font-medium text-slate-800">{createdResult.email}</span>
-          </div>
-          <div className="flex justify-between items-center pt-1 border-t border-slate-200">
-            <span className="text-slate-500">Activation Status</span>
-            <Badge className="bg-amber-100 text-amber-800 border-0 text-[10px] font-bold">
-              {createdResult.emailDispatched
-                ? "Activation Invite Sent via Email"
-                : "Pending Owner Activation"}
-            </Badge>
-          </div>
+          <div className="flex justify-between"><span className="text-slate-500">Supplier company ID</span><span className="font-mono font-bold text-[#003B6F]">{createdResult.supplierId}</span></div>
+          <div className="flex justify-between"><span className="text-slate-500">Supplier tenant ID</span><span className="font-mono font-bold text-slate-800">{createdResult.tenantId}</span></div>
+          <div className="flex justify-between"><span className="text-slate-500">Supplier login</span><a className="font-medium text-[#003B6F] underline" href="/supplier/login">/supplier/login</a></div>
+          <div className="flex justify-between"><span className="text-slate-500">Owner</span><span className="font-medium text-slate-800">{createdResult.ownerName}</span></div>
+          <div className="flex justify-between"><span className="text-slate-500">Mobile login</span><span className="font-mono font-bold text-slate-900">{createdResult.mobile}</span></div>
+          {createdResult.email && <div className="flex justify-between"><span className="text-slate-500">Owner email</span><span className="font-medium text-slate-800">{createdResult.email}</span></div>}
+          <div className="flex justify-between"><span className="text-slate-500">Edition</span><span className="font-semibold text-[#003B6F]">RSP MediBill ERP</span></div>
         </div>
-
-        {createdResult.activationUrl && (
-          <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg space-y-2">
-            <div className="font-bold text-[#003B6F]">First-Login Self-Activation Link</div>
-            <p className="text-[11px] text-slate-600 break-all font-mono">
-              {createdResult.activationUrl}
-            </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="h-7 text-xs bg-white gap-1.5"
-              onClick={() => {
-                navigator.clipboard.writeText(createdResult.activationUrl!);
-                setCopiedLink(true);
-                toast.success("Activation link copied!");
-                setTimeout(() => setCopiedLink(false), 2500);
-              }}
-            >
-              {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedLink ? "Link Copied" : "Copy Activation Link"}
+        <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 space-y-2">
+          <Label className="font-bold text-amber-950">One-time temporary password</Label>
+          <div className="flex gap-2">
+            <Input readOnly value={createdResult.temporaryPassword} className="font-mono font-bold tracking-wider bg-white" />
+            <Button type="button" variant="outline" className="shrink-0 bg-white" onClick={async () => {
+              try { await navigator.clipboard.writeText(createdResult.temporaryPassword); setCopiedTempPassword(true); toast.success("Temporary password copied. Share it securely."); setTimeout(() => setCopiedTempPassword(false), 2500); }
+              catch { toast.error("Clipboard unavailable. Copy the password manually."); }
+            }}>
+              {copiedTempPassword ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {copiedTempPassword ? "Copied" : "Copy"}
             </Button>
           </div>
-        )}
-
+          <p className="text-[10px] text-amber-900">This value is not saved to the Supplier database or browser storage. Closing this screen clears it; recovery requires an authorized password reset.</p>
+        </div>
         <div className="flex justify-end pt-2">
-          <Button
-            type="button"
-            onClick={onCancel}
-            className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs h-9"
-          >
-            Done &amp; Close
-          </Button>
+          <Button type="button" onClick={() => { onSuccess(); onCancel(); }} className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs h-9">Done &amp; Close</Button>
         </div>
       </div>
     );
@@ -1261,18 +1117,18 @@ export function SupplierRegistrationWizard({
           </div>
         )}
 
-        {/* ── STEP 3: LOGIN & SUBSCRIPTION (ZERO PASSWORDS!) ── */}
+        {/* ── STEP 3: LOGIN & SUBSCRIPTION ── */}
         {form.step === 3 && (
           <div className="space-y-4">
-            {/* Passwordless Login Info Card */}
+            {/* Supplier mobile login and temporary password workflow */}
             <div className="p-3.5 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-bold text-[#003B6F] flex items-center gap-1.5 text-xs">
                   <ShieldCheck className="h-4 w-4 text-[#00A86B]" />
-                  Passwordless Activation &amp; Mobile Login
+                  Temporary Password &amp; Mobile Login
                 </span>
                 <Badge className="bg-emerald-100 text-emerald-800 border-0 text-[9px] font-bold">
-                  Zero Default Passwords
+                  One-time credential
                 </Badge>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-700 pt-1">
@@ -1288,14 +1144,13 @@ export function SupplierRegistrationWizard({
                 <div className="bg-white rounded-lg p-2 border border-blue-100 flex items-center gap-2">
                   <Mail className="h-3.5 w-3.5 text-[#00A86B] shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-[10px] text-slate-400">Activation Invitation Email</div>
+                    <div className="text-[10px] text-slate-400">Owner Email</div>
                     <div className="font-medium text-slate-900 truncate">{form.email}</div>
                   </div>
                 </div>
               </div>
               <p className="text-[11px] text-slate-600">
-                An activation link will be sent to the supplier owner&rsquo;s email. On first login,
-                they verify via mobile OTP and set their own private password.
+                The Auth account will be created for RSP MediBill ERP. The Super Admin receives a one-time temporary password to hand to the owner. They sign in with mobile + password, then must set a permanent password.
               </p>
             </div>
 
@@ -1538,9 +1393,7 @@ export function SupplierRegistrationWizard({
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#00A86B] shrink-0" />
               <span>
-                Clicking <strong>Create Supplier Account</strong> will register this supplier
-                atomically and send a passwordless activation invite to{" "}
-                <strong>{form.email}</strong>.
+                Clicking <strong>Create Supplier Account</strong> creates the Supplier-only tenant, company, branch, owner, entitlement records, and Supabase Auth identity. The temporary password is displayed once to this authorized Super Admin.
               </span>
             </div>
           </div>
