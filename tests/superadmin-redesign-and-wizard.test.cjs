@@ -203,7 +203,7 @@ test("5. InstallationsTab Restores Original 5-Stage Workflow & Bonus Compatibili
   assert.ok(serviceCode.includes("updateClientInstallationStage"), "Stage advance must delegate to canonical trigger function");
 });
 
-test("6. 4-Step Supplier Registration Wizard: Zero Passwords, Validation, Logo, Address & Draft", () => {
+test("6. Supplier Registration Wizard: Supplier-only Auth provisioning, one-time password, validation, logo, address & draft", () => {
   const wizardCode = readRel("src/components/admin/SupplierRegistrationWizard.tsx");
   const modalCode = readRel("src/components/admin/AddClientModal.tsx");
 
@@ -213,10 +213,19 @@ test("6. 4-Step Supplier Registration Wizard: Zero Passwords, Validation, Logo, 
   assert.ok(wizardCode.includes("Save Draft"));
   assert.ok(wizardCode.includes("Create Supplier Account"));
 
-  // Zero passwords in Supplier wizard
-  assert.strictEqual(wizardCode.includes("tempPassword"), false, "Supplier wizard must NEVER have tempPassword input");
-  assert.strictEqual(wizardCode.includes("confirmTempPassword"), false, "Supplier wizard must NEVER have confirmTempPassword");
-  assert.ok(wizardCode.includes("Zero Default Passwords"));
+  // Password is generated server-side, displayed once, and never persisted locally.
+  assert.ok(wizardCode.includes("provisionSupplierErpAccount"));
+  assert.ok(wizardCode.includes("temporaryPassword"));
+  assert.ok(wizardCode.includes("One-time temporary password"));
+  assert.ok(wizardCode.includes("Regenerate temporary password"));
+  assert.ok(wizardCode.includes("regenerateTemporaryPassword: true"));
+  assert.ok(wizardCode.includes('localStorage.setItem("rsp_supplier_provisioning_request_key", provisioningRequestKey)'));
+  assert.ok(wizardCode.includes("Persist the exact registration payload (including an uploaded logo URL)"));
+  assert.ok(wizardCode.includes("setProvisioningRequestKey(crypto.randomUUID())"));
+  assert.ok(wizardCode.includes("This value is not saved to the Supplier database or browser storage"));
+  assert.strictEqual(wizardCode.includes("confirmTempPassword"), false);
+  assert.strictEqual(wizardCode.includes("createClient("), false, "Supplier registration must not write shared public.clients");
+  assert.strictEqual(wizardCode.includes("sb_insertTenant("), false, "Supplier registration must use Supplier-only tenant storage");
 
   // HTTPS-only logo URL check
   assert.strictEqual(wizardCode.includes("https://cdn.example.com"), true);
@@ -233,17 +242,70 @@ test("6. 4-Step Supplier Registration Wizard: Zero Passwords, Validation, Logo, 
   assert.ok(retailerWizardCode.includes('action: "register_and_provision"'), "Retailer registration flow must invoke provisioning action");
 });
 
-test("7. Passwordless Supplier Activation Route & Forgot Password Self-Service Reset", () => {
-  const activateRoute = readRel("src/routes/supplier/activate.tsx");
+test("7. Supplier temporary-password provisioning and isolated mobile login", () => {
+  const wizard = readRel("src/components/admin/SupplierRegistrationWizard.tsx");
+  const loginRoute = readRel("src/routes/supplier/login.tsx");
   const supplierRoute = readRel("src/routes/supplier/route.tsx");
-  const loginRoute = readRel("src/routes/login.tsx");
-  const edgeFn = readRel("supabase/functions/supplier-onboarding-invite/index.ts");
+  const provisionFn = readRel("supabase/functions/supplier-erp-provision/index.ts");
+  const loginFn = readRel("supabase/functions/supplier-erp-login/index.ts");
+  const migration = readRel("supabase/migrations/portal/053_supplier_erp_isolated_backend.sql");
+  const edgeConfig = readRel("supabase/config.toml");
 
-  assert.ok(supplierRoute.includes('pathname.startsWith("/supplier/activate")'), "/supplier/route.tsx must exempt /supplier/activate");
-  assert.ok(activateRoute.includes("verify_token") && activateRoute.includes("complete_activation"));
-  assert.ok(loginRoute.includes("request_reset"), "Login forgot password must support Supplier reset link");
-  assert.ok(edgeFn.includes("sha256Hex") && edgeFn.includes("inviteUserByEmail"));
-  assert.strictEqual(edgeFn.includes("TempPass"), false, "Edge invite function must not embed hardcoded passwords");
+  assert.ok(wizard.includes("provisionSupplierErpAccount"));
+  assert.ok(provisionFn.includes("auth.admin.createUser"));
+  assert.ok(provisionFn.includes("fn_supplier_erp_claim_temp_credential"));
+  assert.ok(provisionFn.includes("supplier_provisioning_id"));
+  assert.ok(provisionFn.includes("SUPPLIER_TEMP_PASSWORD_HMAC_KEY"));
+  assert.ok(provisionFn.includes("deriveTemporaryPassword(requestId, credentialVersion, passwordRecoveryKey)"));
+  assert.ok(provisionFn.includes("fn_supplier_erp_regenerate_temp_credential"));
+  assert.ok(provisionFn.includes("credential_regenerated"));
+  assert.ok(provisionFn.includes('"authorized_superadmin_recovery"'));
+  assert.ok(provisionFn.includes("credential_recovered"));
+  assert.ok(loginFn.includes("signInWithPassword"));
+  assert.ok(loginFn.includes("change_first_password"));
+  assert.ok(edgeConfig.includes("[functions.supplier-erp-login]\nverify_jwt = false"));
+  assert.ok(edgeConfig.includes("[functions.supplier-erp-provision]\nverify_jwt = true"));
+  assert.ok(loginRoute.includes('functions.invoke("supplier-erp-login"'));
+  assert.ok(supplierRoute.includes('location.pathname.startsWith("/supplier/login")'));
+  assert.ok(migration.includes("must_change_password"));
+  assert.ok(migration.includes("supplier_auth_attempt_windows"));
+  assert.ok(migration.includes("pg_advisory_xact_lock(hashtextextended(v_auth_user_id::text,0))"));
+  assert.ok(migration.includes("SUPPLIER_TEMP_CREDENTIAL_RECOVERED"));
+  assert.ok(migration.includes("fn_supplier_erp_regenerate_temp_credential"));
+  assert.ok(migration.includes("temporary_credential_version integer NOT NULL DEFAULT 0"));
+  assert.ok(migration.includes("SUPPLIER_TEMP_CREDENTIAL_REGENERATED"));
+  assert.ok(migration.includes("NOT EXISTS (SELECT 1 FROM public.supplier_provisioning_requests r WHERE r.auth_user_id=p_auth_user_id AND r.lease_until>now())"));
+  assert.strictEqual(provisionFn.includes("console.log(temporaryPassword"), false);
+  assert.strictEqual(migration.includes("public.clients"), false, "Supplier migration must not reference the shared clients table");
+});
+
+test("Supplier temporary-password recovery is deterministic, strong, and gated by first-password status", async () => {
+  const crypto = require("node:crypto").webcrypto;
+  const provisionFn = readRel("supabase/functions/supplier-erp-provision/index.ts");
+  const start = provisionFn.indexOf("async function deriveTemporaryPassword(");
+  const end = provisionFn.indexOf("async function sha256Hex(", start);
+  assert.ok(start >= 0 && end > start, "HMAC password derivation helper must exist");
+  const helper = provisionFn.slice(start, end)
+    .replace(/requestId: string/g, "requestId")
+    .replace(/credentialVersion: number/g, "credentialVersion")
+    .replace(/secretHex: string/g, "secretHex")
+    .replace(/: Promise<string>/g, "")
+    .replace(/\)!/g, ")");
+  const derive = new Function("crypto", `${helper}; return deriveTemporaryPassword;`)(crypto);
+  const key = "a".repeat(64);
+  const first = await derive("request-0001", 0, key);
+  assert.strictEqual(await derive("request-0001", 0, key), first, "retry with the same request/version recovers the same credential");
+  assert.notStrictEqual(await derive("request-0001", 1, key), first, "explicit regeneration increments the credential version");
+  assert.notStrictEqual(await derive("request-0002", 0, key), first, "different request IDs get unrelated credentials");
+  assert.strictEqual(first.length, 24);
+  assert.match(first, /[A-Z]/);
+  assert.match(first, /[a-z]/);
+  assert.match(first, /[2-9]/);
+  assert.match(first, /[!@#$%&*_-]/);
+  const migration = readRel("supabase/migrations/portal/053_supplier_erp_isolated_backend.sql");
+  assert.ok(migration.includes("r.state='complete' AND EXISTS (\n      SELECT 1 FROM public.supplier_users u WHERE u.auth_user_id=r.auth_user_id AND u.is_active AND u.must_change_password"));
+  assert.ok(migration.includes("SUPPLIER_TEMP_CREDENTIAL_RECOVERED"));
+  assert.ok(migration.includes("NOT EXISTS (SELECT 1 FROM public.supplier_provisioning_requests r WHERE r.auth_user_id=p_auth_user_id AND r.lease_until>now())"));
 });
 
 test("8. SQL Migrations 042 & 043 Structural & Security Checks (Un-deployed Review Files)", () => {

@@ -93,6 +93,7 @@ import { Route as SupplierDashboardRouteImport } from './routes/supplier/dashboa
 import { Route as SupplierGstReportsRouteImport } from './routes/supplier/gst-reports'
 import { Route as SupplierInventoryRouteImport } from './routes/supplier/inventory'
 import { Route as SupplierInvoicesRouteImport } from './routes/supplier/invoices'
+import { Route as SupplierLoginRouteImport } from './routes/supplier/login'
 import { Route as SupplierPaymentsRouteImport } from './routes/supplier/payments'
 import { Route as SupplierProductsRouteImport } from './routes/supplier/products'
 import { Route as SupplierPurchasesRouteImport } from './routes/supplier/purchases'
@@ -528,6 +529,11 @@ const SupplierInvoicesRoute = SupplierInvoicesRouteImport.update({
   path: '/invoices',
   getParentRoute: () => SupplierRouteRoute,
 } as any)
+const SupplierLoginRoute = SupplierLoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => SupplierRouteRoute,
+} as any)
 const SupplierPaymentsRoute = SupplierPaymentsRouteImport.update({
   id: '/payments',
   path: '/payments',
@@ -655,6 +661,7 @@ export interface FileRoutesByFullPath {
   '/supplier/gst-reports': typeof SupplierGstReportsRoute
   '/supplier/inventory': typeof SupplierInventoryRoute
   '/supplier/invoices': typeof SupplierInvoicesRoute
+  '/supplier/login': typeof SupplierLoginRoute
   '/supplier/payments': typeof SupplierPaymentsRoute
   '/supplier/products': typeof SupplierProductsRoute
   '/supplier/purchases': typeof SupplierPurchasesRoute
@@ -745,6 +752,7 @@ export interface FileRoutesByTo {
   '/supplier/gst-reports': typeof SupplierGstReportsRoute
   '/supplier/inventory': typeof SupplierInventoryRoute
   '/supplier/invoices': typeof SupplierInvoicesRoute
+  '/supplier/login': typeof SupplierLoginRoute
   '/supplier/payments': typeof SupplierPaymentsRoute
   '/supplier/products': typeof SupplierProductsRoute
   '/supplier/purchases': typeof SupplierPurchasesRoute
@@ -841,6 +849,7 @@ export interface FileRoutesById {
   '/supplier/gst-reports': typeof SupplierGstReportsRoute
   '/supplier/inventory': typeof SupplierInventoryRoute
   '/supplier/invoices': typeof SupplierInvoicesRoute
+  '/supplier/login': typeof SupplierLoginRoute
   '/supplier/payments': typeof SupplierPaymentsRoute
   '/supplier/products': typeof SupplierProductsRoute
   '/supplier/purchases': typeof SupplierPurchasesRoute
@@ -938,6 +947,7 @@ export interface FileRouteTypes {
     | '/supplier/gst-reports'
     | '/supplier/inventory'
     | '/supplier/invoices'
+    | '/supplier/login'
     | '/supplier/payments'
     | '/supplier/products'
     | '/supplier/purchases'
@@ -1028,6 +1038,7 @@ export interface FileRouteTypes {
     | '/supplier/gst-reports'
     | '/supplier/inventory'
     | '/supplier/invoices'
+    | '/supplier/login'
     | '/supplier/payments'
     | '/supplier/products'
     | '/supplier/purchases'
@@ -1123,6 +1134,7 @@ export interface FileRouteTypes {
     | '/supplier/gst-reports'
     | '/supplier/inventory'
     | '/supplier/invoices'
+    | '/supplier/login'
     | '/supplier/payments'
     | '/supplier/products'
     | '/supplier/purchases'
@@ -1738,6 +1750,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SupplierInvoicesRouteImport
       parentRoute: typeof SupplierRouteRoute
     }
+    '/supplier/login': {
+      id: '/supplier/login'
+      path: '/login'
+      fullPath: '/supplier/login'
+      preLoaderRoute: typeof SupplierLoginRouteImport
+      parentRoute: typeof SupplierRouteRoute
+    }
     '/supplier/payments': {
       id: '/supplier/payments'
       path: '/payments'
@@ -1908,6 +1927,7 @@ interface SupplierRouteRouteChildren {
   SupplierGstReportsRoute: typeof SupplierGstReportsRoute
   SupplierInventoryRoute: typeof SupplierInventoryRoute
   SupplierInvoicesRoute: typeof SupplierInvoicesRoute
+  SupplierLoginRoute: typeof SupplierLoginRoute
   SupplierPaymentsRoute: typeof SupplierPaymentsRoute
   SupplierProductsRoute: typeof SupplierProductsRoute
   SupplierPurchasesRoute: typeof SupplierPurchasesRoute
@@ -1929,6 +1949,7 @@ const SupplierRouteRouteChildren: SupplierRouteRouteChildren = {
   SupplierGstReportsRoute: SupplierGstReportsRoute,
   SupplierInventoryRoute: SupplierInventoryRoute,
   SupplierInvoicesRoute: SupplierInvoicesRoute,
+  SupplierLoginRoute: SupplierLoginRoute,
   SupplierPaymentsRoute: SupplierPaymentsRoute,
   SupplierProductsRoute: SupplierProductsRoute,
   SupplierPurchasesRoute: SupplierPurchasesRoute,

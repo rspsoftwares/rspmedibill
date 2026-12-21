@@ -18,8 +18,8 @@ export interface RegisteredRetailerDirectoryItem {
 }
 
 /**
- * Looks up active verified RSP MediBill retailers safely via server RPC (public directory fields only).
- * Falls back cleanly to active local medical tenants when running locally without migration 041.
+ * Looks up the limited active Retailer directory through the Supplier-authorized RPC.
+ * Fails closed when the RPC is unavailable; never queries shared Retailer tables directly.
  */
 export async function lookupRegisteredRetailers(
   query: string
@@ -35,38 +35,7 @@ export async function lookupRegisteredRetailers(
       return (data as any).items as RegisteredRetailerDirectoryItem[];
     }
   } catch {
-    // Safe fallback below
-  }
-
-  try {
-    const qLower = clean.toLowerCase();
-    const { data: tenants, error } = await supabase
-      .from("tenants")
-      .select("id, name, admin_name, admin_phone, business_type_id, active")
-      .eq("active", true)
-      .limit(15);
-
-    if (!error && Array.isArray(tenants)) {
-      return tenants
-        .filter((t: any) => {
-          const bt = t.business_type_id || "retailer";
-          if (bt !== "retailer" || String(t.id).startsWith("T_PROBE")) return false;
-          return (
-            String(t.id).toLowerCase().includes(qLower) ||
-            String(t.name || "").toLowerCase().includes(qLower) ||
-            String(t.admin_phone || "").includes(clean)
-          );
-        })
-        .map((t: any) => ({
-          tenant_id: t.id,
-          shop_name: t.name,
-          owner_name: t.admin_name || "Owner",
-          mobile: t.admin_phone || "",
-          state: "Karnataka",
-        }));
-    }
-  } catch {
-    // Ignore offline error
+    // Continue to the fail-closed empty result.
   }
 
   return [];
@@ -94,14 +63,13 @@ export async function syncSupplierCompanyFromSupabase(
     return {
       company: {
         id: company.id,
-        clientId: company.client_id,
         tenantId: company.tenant_id,
         productEditionId: "rsp_medibill_erp",
         companyName: company.company_name,
         ownerName: company.owner_name,
         contactPerson: company.contact_person,
-        mobile: company.mobile,
-        email: company.email,
+        mobile: company.owner_mobile,
+        email: company.owner_email,
         gstin: company.gstin,
         drugLicenseNo: company.drug_license_no,
         panNo: company.pan_no,
