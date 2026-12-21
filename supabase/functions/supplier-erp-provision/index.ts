@@ -14,7 +14,10 @@ function json(status: number, body: Record<string, unknown>) {
 }
 
 function normalizeMobile(value: unknown): string {
-  return String(value ?? "").replace(/\D/g, "");
+  let digits = String(value ?? "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith("0")) digits = digits.slice(1);
+  return digits;
 }
 
 async function deriveTemporaryPassword(requestId: string, credentialVersion: number, secretHex: string): Promise<string> {
@@ -87,6 +90,15 @@ serve(async (req: Request) => {
     if (body.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(body.email).trim())) {
       return json(400, { success: false, error: "Enter a valid owner email address, or leave it blank." });
     }
+    const allowedStatuses = ["active", "demo", "trial", "suspended"];
+    if (typeof body.account_status !== "string" || !allowedStatuses.includes(body.account_status)) {
+      return json(400, { success: false, error: "Unsupported Supplier account status. Choose active, demo, trial, or suspended." });
+    }
+    const maxUsers = Number(body.max_users);
+    const maxBranches = Number(body.max_branches);
+    if (!Number.isInteger(maxUsers) || maxUsers < 1 || !Number.isInteger(maxBranches) || maxBranches < 1) {
+      return json(400, { success: false, error: "Valid positive user and branch limits are required." });
+    }
     const requestData = {
       company_name: companyName,
       owner_name: ownerName,
@@ -102,11 +114,14 @@ serve(async (req: Request) => {
       state: String(body.state ?? "Karnataka").trim() || "Karnataka",
       pincode: String(body.pincode ?? "").trim() || null,
       invoice_prefix: String(body.invoice_prefix ?? "INV").trim() || "INV",
-      company_status: ["active", "demo", "trial", "suspended"].includes(body.account_status) ? body.account_status : "trial",
+      company_status: body.account_status,
       plan_id: String(body.plan_id ?? "supplier_trial").trim() || "supplier_trial",
       start_date: body.start_date ? String(body.start_date) : null,
       expiry_date: body.expiry_date ? String(body.expiry_date) : null,
-      entitlements: body.entitlements && typeof body.entitlements === "object" && !Array.isArray(body.entitlements) ? body.entitlements : {},
+      entitlements: {
+        ...(body.entitlements && typeof body.entitlements === "object" && !Array.isArray(body.entitlements) ? body.entitlements : {}),
+        limits: { max_users: maxUsers, max_branches: maxBranches },
+      },
       settings: {},
     };
     const requestHash = await sha256Hex(JSON.stringify(requestData));

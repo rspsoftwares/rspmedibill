@@ -11,7 +11,7 @@ export const Route = createFileRoute("/supplier")({
     if (typeof window !== "undefined") {
       const user = await getOrRestoreSession();
       if (!user) {
-        throw redirect({ to: "/login" });
+        throw redirect({ to: "/supplier/login" });
       }
       const tenant = listTenants().find((t) => t.id === user.tenantId);
       const edition = user.productEditionId || tenant?.productEditionId;

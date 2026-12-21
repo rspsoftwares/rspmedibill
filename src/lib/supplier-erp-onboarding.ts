@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import type { SubscriptionFeatureEntitlements } from "@/lib/editions-plans";
 
 export interface SupplierProvisioningInput {
   idempotencyKey: string;
@@ -16,10 +17,12 @@ export interface SupplierProvisioningInput {
   state: string;
   pincode?: string;
   planId: string;
-  accountStatus: "demo" | "active" | "suspended";
+  accountStatus: "demo" | "active" | "suspended" | "trial";
+  maxUsers: number;
+  maxBranches: number;
   startDate: string;
   expiryDate: string;
-  entitlements?: Record<string, unknown>;
+  entitlements?: SubscriptionFeatureEntitlements;
   regenerateTemporaryPassword?: boolean;
 }
 
@@ -57,7 +60,9 @@ export async function provisionSupplierErpAccount(input: SupplierProvisioningInp
       state: input.state,
       pincode: input.pincode,
       plan_id: input.planId,
-      account_status: input.accountStatus === "active" ? "active" : input.accountStatus === "demo" ? "demo" : input.accountStatus === "suspended" ? "suspended" : "trial",
+      account_status: input.accountStatus,
+      max_users: input.maxUsers,
+      max_branches: input.maxBranches,
       start_date: input.startDate,
       expiry_date: input.expiryDate,
       entitlements: input.entitlements ?? {},
@@ -66,4 +71,36 @@ export async function provisionSupplierErpAccount(input: SupplierProvisioningInp
   });
   if (error) return { success: false, error: error.message || "Supplier provisioning request failed." };
   return data as SupplierProvisioningResult;
+}
+
+export interface SupplierPasswordResetInput {
+  requestId: string;
+  tenantId: string;
+  companyId: string;
+}
+
+export interface SupplierPasswordResetResult {
+  success: boolean;
+  request_id?: string;
+  tenant_id?: string;
+  company_id?: string;
+  owner_user_id?: string;
+  login_mobile?: string;
+  temporary_password?: string;
+  must_change_password?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export async function resetSupplierErpOwnerPassword(input: SupplierPasswordResetInput): Promise<SupplierPasswordResetResult> {
+  const { data, error } = await supabase.functions.invoke("supplier-password-reset", {
+    body: {
+      action: "reset_password",
+      request_id: input.requestId,
+      tenant_id: input.tenantId,
+      company_id: input.companyId,
+    },
+  });
+  if (error) return { success: false, error: error.message || "Supplier password reset failed." };
+  return data as SupplierPasswordResetResult;
 }

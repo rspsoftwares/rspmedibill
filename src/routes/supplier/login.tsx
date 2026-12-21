@@ -46,24 +46,24 @@ function SupplierLoginPage() {
   const [session, setSession] = useState<{ access_token: string; refresh_token: string } | null>(null);
   const [supplierUser, setSupplierUser] = useState<SupplierLoginPayload["user"]>(undefined);
 
-  const finishLogin = () => {
-    if (!supplierUser) return;
+  const finishLogin = (activeSupplierUser = supplierUser) => {
+    if (!activeSupplierUser) return;
     const user: AuthUser = {
-      id: supplierUser.auth_user_id,
-      phone: supplierUser.phone,
-      name: supplierUser.admin_name,
+      id: activeSupplierUser.auth_user_id,
+      phone: activeSupplierUser.phone,
+      name: activeSupplierUser.admin_name,
       role: "Admin",
-      store: supplierUser.store_name,
-      tenantId: supplierUser.tenant_id,
+      store: activeSupplierUser.store_name,
+      tenantId: activeSupplierUser.tenant_id,
       isMainAdmin: false,
-      authUid: supplierUser.auth_user_id,
+      authUid: activeSupplierUser.auth_user_id,
       businessTypeId: "supplier_distributor",
       productEditionId: "rsp_medibill_erp",
       supplierRole: "supplier_owner",
-      companyId: supplierUser.company_id,
+      companyId: activeSupplierUser.company_id,
     };
     localStorage.setItem("rsp_auth_user", JSON.stringify(user));
-    setActiveTenant(supplierUser.tenant_id);
+    setActiveTenant(activeSupplierUser.tenant_id);
     reloadStore();
     navigate({ to: "/supplier/dashboard", replace: true });
   };
@@ -92,7 +92,7 @@ function SupplierLoginPage() {
         toast.info("Set a permanent password before opening Supplier ERP.");
         return;
       }
-      finishLogin();
+      finishLogin(result.user);
     } catch {
       toast.error("Supplier sign-in is temporarily unavailable.");
     } finally {
@@ -113,7 +113,7 @@ function SupplierLoginPage() {
     }
     setPending(true);
     try {
-      const { data, error } = await supabase.functions.invoke("supplier-erp-login", {
+      const { data, error } = await supabase.functions.invoke("supplier-change-password", {
         headers: { Authorization: `Bearer ${session.access_token}` },
         body: { action: "change_first_password", new_password: newPassword },
       });

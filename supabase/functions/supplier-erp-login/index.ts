@@ -1,4 +1,4 @@
-// Supplier-only mobile/password login and mandatory first-password change.
+// Supplier-only mobile/password login. Forced first-password updates are handled by supplier-change-password.
 // This function is intentionally separate from shop-admin-login/shop-user-login.
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
@@ -21,10 +21,6 @@ async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-function strongPassword(value: string): boolean {
-  return value.length >= 10 && /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value) && /[^A-Za-z0-9]/.test(value);
-}
-
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers });
   if (req.method !== "POST") return reply(405, { success: false, error: "Method not allowed." });
@@ -61,6 +57,14 @@ serve(async (req: Request) => {
       const { data: tenant, error: tenantError } = await admin.from("supplier_tenants")
         .select("id,status,edition_id").eq("id", company.tenant_id).maybeSingle();
       if (tenantError || !tenant || tenant.status !== "active" || tenant.edition_id !== "rsp_medibill_erp") return genericLoginFailure();
+      const now = Date.now();
+      const { data: subscriptions, error: subscriptionError } = await admin.from("supplier_subscriptions")
+        .select("id,status,starts_at,ends_at").eq("tenant_id", company.tenant_id)
+        .in("status", ["trial", "active"]).lte("starts_at", new Date(now).toISOString());
+      const hasCurrentSubscription = (subscriptions ?? []).some((subscription: any) =>
+        !subscription.ends_at || Date.parse(subscription.ends_at) > now
+      );
+      if (subscriptionError || !hasCurrentSubscription) return genericLoginFailure();
 
       const { data: authResult, error: authError } = await anon.auth.signInWithPassword({ email: supplierUser.login_alias, password });
       if (authError || !authResult.user || !authResult.session || authResult.user.id !== supplierUser.auth_user_id) return genericLoginFailure();
@@ -89,33 +93,6 @@ serve(async (req: Request) => {
       });
     }
 
-    if (action === "change_first_password") {
-      const jwt = req.headers.get("Authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-      if (!jwt) return reply(401, { success: false, error: "Supplier session required." });
-      const { data: authenticated, error: authError } = await anon.auth.getUser(jwt);
-      if (authError || !authenticated.user) return reply(401, { success: false, error: "Supplier session expired." });
-      const userId = authenticated.user.id;
-      const { data: supplierUser, error: userError } = await admin.from("supplier_users")
-        .select("id,company_id,must_change_password,is_active,role").eq("auth_user_id", userId).maybeSingle();
-      if (userError || !supplierUser || supplierUser.role !== "supplier_owner" || !supplierUser.is_active || !supplierUser.must_change_password) {
-        return reply(403, { success: false, error: "This account is not awaiting its first password change." });
-      }
-      const password = String(body.new_password ?? "");
-      if (!strongPassword(password)) return reply(400, { success: false, error: "Use at least 10 characters with uppercase, lowercase, number, and symbol." });
-      const appMeta = authenticated.user.app_metadata ?? {};
-      if (appMeta.product_edition_id !== "rsp_medibill_erp" || appMeta.supplier_role !== "supplier_owner") return reply(403, { success: false, error: "Supplier identity verification failed." });
-      const { error: passwordError } = await admin.auth.admin.updateUserById(userId, {
-        password,
-        app_metadata: { ...appMeta, must_change_password: false },
-      });
-      if (passwordError) return reply(500, { success: false, error: "Could not update the permanent password." });
-      const { data: marked, error: markError } = await admin.rpc("fn_supplier_erp_mark_password_changed", { p_auth_user_id: userId });
-      if (markError || marked !== true) {
-        // Fail closed: Supplier RLS still denies access while must_change_password remains true.
-        return reply(503, { success: false, error: "Password changed, but activation is pending. Sign in again and retry the password-change step." });
-      }
-      return reply(200, { success: true, must_change_password: false });
-    }
     return reply(400, { success: false, error: "Unsupported Supplier authentication action." });
   } catch {
     // Deliberately do not log passwords, tokens, or Supplier PII.

@@ -49,7 +49,7 @@ import {
 } from "@/lib/editions-plans";
 import { uploadSupplierLogoToStorage } from "@/lib/superadmin-dashboard";
 import { toast } from "sonner";
-import { provisionSupplierErpAccount } from "@/lib/supplier-erp-onboarding";
+import { provisionSupplierErpAccount, resetSupplierErpOwnerPassword } from "@/lib/supplier-erp-onboarding";
 
 export const SUPPLIER_DRAFT_STORAGE_KEY = "rsp_supplier_registration_draft_v1";
 
@@ -165,7 +165,7 @@ export interface SupplierDraftState {
   pincode: string;
   planId: string;
   planTier: SubscriptionTier;
-  accountStatus: "demo" | "active" | "suspended";
+  accountStatus: "demo" | "active" | "suspended" | "trial";
   startDate: string;
   expiryDate: string;
   trialDays: number;
@@ -266,6 +266,7 @@ export function SupplierRegistrationWizard({
   const [pinSuggestionNote, setPinSuggestionNote] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
   const [regeneratingTempPassword, setRegeneratingTempPassword] = useState(false);
+  const [resettingOwnerPassword, setResettingOwnerPassword] = useState(false);
   const submitLockRef = useRef(false);
   const [provisioningRequestKey, setProvisioningRequestKey] = useState(() => {
     if (typeof window !== "undefined") {
@@ -591,7 +592,9 @@ export function SupplierRegistrationWizard({
         accountStatus: form.accountStatus,
         startDate: form.startDate,
         expiryDate: form.expiryDate,
-        entitlements: {},
+        maxUsers: form.maxUsers,
+        maxBranches: form.maxBranches,
+        entitlements: form.entitlements,
       });
       if (!provisioned.success || !provisioned.temporary_password || !provisioned.company_id || !provisioned.tenant_id) {
         throw new Error(provisioned.error || provisioned.message || "No new one-time temporary password was issued. Retry only with the same request or use Super Admin recovery.");
@@ -654,7 +657,9 @@ export function SupplierRegistrationWizard({
         accountStatus: form.accountStatus,
         startDate: form.startDate,
         expiryDate: form.expiryDate,
-        entitlements: {},
+        maxUsers: form.maxUsers,
+        maxBranches: form.maxBranches,
+        entitlements: form.entitlements,
       });
       if (!regenerated.success || !regenerated.credential_regenerated || !regenerated.temporary_password) {
         throw new Error(regenerated.error || regenerated.message || "Password regeneration was not approved; the Supplier may have completed first login.");
@@ -666,6 +671,28 @@ export function SupplierRegistrationWizard({
       toast.error(`Could not regenerate temporary password: ${error instanceof Error ? error.message : "Request failed."}`);
     } finally {
       setRegeneratingTempPassword(false);
+    }
+  };
+
+  const handleResetOwnerPassword = async () => {
+    if (!createdResult || resettingOwnerPassword) return;
+    setResettingOwnerPassword(true);
+    try {
+      const result = await resetSupplierErpOwnerPassword({
+        requestId: createdResult.requestId,
+        tenantId: createdResult.tenantId,
+        companyId: createdResult.supplierId,
+      });
+      if (!result.success || !result.temporary_password) {
+        throw new Error(result.error || result.message || "The existing Supplier password could not be reset.");
+      }
+      setCreatedResult((current) => current ? { ...current, temporaryPassword: result.temporary_password! } : current);
+      setCopiedTempPassword(false);
+      toast.success("Existing Supplier owner password reset. The owner must change it at next sign-in.");
+    } catch (error) {
+      toast.error(`Could not reset Supplier owner password: ${error instanceof Error ? error.message : "Request failed."}`);
+    } finally {
+      setResettingOwnerPassword(false);
     }
   };
 
@@ -713,6 +740,11 @@ export function SupplierRegistrationWizard({
             Regenerate temporary password
           </Button>
           <p className="text-[10px] text-amber-900">Regeneration invalidates the previous temporary password and is allowed only while first-password change is pending. It is recorded in the Supplier audit log.</p>
+          <Button type="button" variant="outline" className="bg-white" disabled={resettingOwnerPassword || regeneratingTempPassword} onClick={handleResetOwnerPassword}>
+            {resettingOwnerPassword ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <KeyRound className="mr-2 h-4 w-4" />}
+            Reset existing owner password
+          </Button>
+          <p className="text-[10px] text-amber-900">This resets the exact Supplier Auth user linked to the displayed request, tenant, and company. The former password stops working; the new temporary password must be changed at next sign-in.</p>
         </div>
         <div className="flex justify-end pt-2">
           <Button type="button" onClick={handleCloseCreated} className="bg-[#003B6F] hover:bg-[#002b52] text-white text-xs h-9">Done &amp; Close</Button>
