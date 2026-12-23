@@ -1280,7 +1280,10 @@ function BillingPage() {
         toast.success(`Bill ${sale.id} saved as Credit · ₹${totals.grand.toLocaleString("en-IN")}`);
       }
       if (printer.autoPrint) {
-        printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+        const printRes = await printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+        if (!printRes.ok) {
+          toast.error(printRes.error || "Unable to open invoice print preview.");
+        }
       }
       setPostShareSale(sale);
       setPostShareOpen(true);
@@ -1295,7 +1298,10 @@ function BillingPage() {
     }
     toast.success(`Bill ${sale.id} saved · ₹${totals.grand.toLocaleString("en-IN")}`);
     if (printer.autoPrint) {
-      printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+      const printRes = await printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+      if (!printRes.ok) {
+        toast.error(printRes.error || "Unable to open invoice print preview.");
+      }
     }
     setPostShareSale(sale);
     setPostShareOpen(true);
@@ -1317,9 +1323,13 @@ function BillingPage() {
         return;
       }
       if (loanError) toast.warning(`Loan record failed: ${loanError}`);
-      printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+      const printRes = await printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
       setPostShareSale(sale);
-      toast.success(`Bill ${sale.id} (Credit) · sent to printer`);
+      if (printRes.ok) {
+        toast.success(`Bill ${sale.id} (Credit) · sent to printer`);
+      } else {
+        toast.error(printRes.error || `Bill ${sale.id} saved, but printing failed.`);
+      }
       clear();
       return;
     }
@@ -1329,9 +1339,13 @@ function BillingPage() {
       toast.error(`Database save error: ${error}`);
       return;
     }
-    printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
+    const printRes = await printInvoiceWithAutoShare({ sale, printer, medicines, tenantId: currentTenantId });
     setPostShareSale(sale);
-    toast.success(`Bill ${sale.id} · sent to printer`);
+    if (printRes.ok) {
+      toast.success(`Bill ${sale.id} · sent to printer`);
+    } else {
+      toast.error(printRes.error || `Bill ${sale.id} saved, but printing failed.`);
+    }
     clear();
   };
 

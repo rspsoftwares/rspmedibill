@@ -14,6 +14,7 @@
 
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
+import { isSupplierLoginEligible } from "../_shared/supplier-tenant-eligibility.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -160,7 +161,7 @@ serve(async (req: Request) => {
     // 4. Resolve Phone to Active Tenant via Admin Client
     const { data: tenant, error: tenantErr } = await supabaseAdmin
       .from("tenants")
-      .select("id, name, admin_name, admin_phone, active, business_type_id, product_edition_id")
+      .select("id, name, type, app_access, admin_name, admin_phone, active, activation_status")
       .eq("admin_phone", cleanPhone)
       .eq("active", true)
       .maybeSingle();
@@ -176,17 +177,6 @@ serve(async (req: Request) => {
       // Simulate password comparison time to prevent timing analysis
       await artificialDelay(250);
       return genericErrorResponse(401);
-    }
-
-    // Also block disabled/future editions (e.g., rsp_medibill_entrepreneur)
-    if (tenant.product_edition_id === "rsp_medibill_entrepreneur") {
-      return new Response(
-        JSON.stringify({
-          success: false,
-          error: "RSP MediBill Entrepreneur Edition is not yet available.",
-        }),
-        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
     }
 
     // 5. Construct Deterministic Internal Email Alias
@@ -205,10 +195,24 @@ serve(async (req: Request) => {
     const user = authData.user;
     const session = authData.session;
 
+    // Edition attribution lives in trusted Auth metadata, not public.tenants.
+    if (
+      user.app_metadata?.product_edition_id === "rsp_medibill_entrepreneur" ||
+      user.app_metadata?.product_edition === "rsp_medibill_entrepreneur"
+    ) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: "RSP MediBill Entrepreneur Edition is not yet available.",
+        }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // 7. Verify Active Profile Record & Strict Tenant Isolation
     const { data: profile, error: profileErr } = await supabaseAdmin
       .from("profiles")
-      .select("id, tenant_id, name, phone, role, active")
+      .select("id, tenant_id, name, phone, role, active, must_change_password")
       .eq("id", user.id)
       .eq("tenant_id", tenant.id)
       .maybeSingle();
@@ -216,8 +220,94 @@ serve(async (req: Request) => {
     const metaTenantId = user.app_metadata?.tenant_id;
     const isTenantBound = metaTenantId === tenant.id;
     const isAdminRole = profile?.role === "Admin" && user.app_metadata?.role === "Admin";
+    const isSupplier = tenant.type === "Supplier";
+    const isSupplierErpTenant =
+      isSupplier && tenant.app_access?.includes("supplier_erp") === true;
+    const supplierMetadataValid =
+      !isSupplier ||
+      (isSupplierErpTenant &&
+        user.app_metadata?.user_type === "supplier_admin" &&
+        user.app_metadata?.business_type === "supplier_distributor" &&
+        user.app_metadata?.product_edition === "rsp_medibill_erp" &&
+        typeof user.app_metadata?.client_id === "string");
 
-    if (profileErr || !profile || !profile.active || !isAdminRole || !isTenantBound) {
+    // A pending Supplier owner is the only inactive profile allowed to log in.
+    // After activation, require the exact profile, tenant, client, and trusted
+    // password flag to agree before returning a Supplier session.
+    let supplierStateValid = !isSupplier;
+    let supplierAccountStatus: "demo" | "active" | null = null;
+    let supplierDemoExpiry: string | null = null;
+    let supplierEntitlements: Record<string, boolean> = {};
+    let supplierPlan: any = null;
+    if (isSupplier && profile && supplierMetadataValid) {
+      const clientId = String(user.app_metadata.client_id || "");
+      const companyId = String(user.app_metadata.company_id || "");
+      const [companyResult, clientResult, subscriptionResult] = await Promise.all([
+        supabaseAdmin
+          .from("supplier_companies")
+          .select("id, tenant_id, client_id, status")
+          .eq("id", companyId)
+          .eq("tenant_id", tenant.id)
+          .eq("client_id", clientId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("clients")
+          .select("id, business_type, account_status, demo_expiry_date")
+          .eq("id", clientId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("client_subscriptions")
+          .select("product_edition_id, status, expiry_date, plan_id, max_users, max_branches, feature_entitlements")
+          .eq("client_id", clientId)
+          .eq("product_edition_id", "rsp_medibill_erp")
+          .maybeSingle(),
+      ]);
+
+      const supplierCompany = companyResult.data;
+      const supplierClient = clientResult.data;
+      const supplierLookupError = companyResult.error || clientResult.error || subscriptionResult.error;
+      if (supplierLookupError) {
+        console.error("[shop-admin-login] Supplier mapping or entitlement verification failed:", supplierLookupError);
+        return genericErrorResponse(500);
+      }
+      supplierAccountStatus = supplierClient?.business_type === "supplier_distributor" &&
+          (supplierClient.account_status === "demo" || supplierClient.account_status === "active")
+        ? supplierClient.account_status
+        : null;
+      supplierPlan = subscriptionResult.data;
+      supplierDemoExpiry = supplierClient?.demo_expiry_date || supplierPlan?.expiry_date || null;
+      const rawEntitlements = supplierPlan?.feature_entitlements || {};
+      supplierEntitlements = Object.fromEntries([
+        "multiBranch", "gstReports", "advancedReports", "interBranchTransfer",
+        "bulkExcelExport", "auditLogs", "customBranding",
+      ].map((key) => [key, rawEntitlements[key] === true]));
+      const demoNotExpired = isSupplierLoginEligible(supplierAccountStatus, supplierDemoExpiry);
+      const supplierCompanyStatusAllowed = supplierAccountStatus === "demo"
+        ? ["demo", "trial"].includes(supplierCompany?.status)
+        : ["active", "trial"].includes(supplierCompany?.status);
+      const pendingFirstLogin =
+        tenant.activation_status === "pending_first_login" &&
+        supplierCompanyStatusAllowed &&
+        Boolean(supplierPlan) &&
+        demoNotExpired &&
+        profile.active === false &&
+        profile.must_change_password === true &&
+        user.app_metadata?.must_change_password === true;
+      const activated =
+        tenant.activation_status === "active" &&
+        supplierCompanyStatusAllowed &&
+        Boolean(supplierPlan) &&
+        demoNotExpired &&
+        profile.active === true &&
+        profile.must_change_password === false &&
+        user.app_metadata?.must_change_password === false;
+      supplierStateValid = Boolean(supplierAccountStatus && (pendingFirstLogin || activated));
+    }
+
+    if (
+      profileErr || !profile || (!isSupplier && !profile.active) ||
+      !isAdminRole || !isTenantBound || !supplierMetadataValid || !supplierStateValid
+    ) {
       await supabaseAnon.auth.signOut();
       return genericErrorResponse(401);
     }
@@ -242,8 +332,25 @@ serve(async (req: Request) => {
             admin_name: tenant.admin_name,
             role: profile.role || "Admin",
             must_change_password: mustChangePassword,
-            business_type_id: tenant.business_type_id || "retailer",
-            product_edition_id: tenant.product_edition_id || "rsp_medibill",
+            business_type_id: isSupplierErpTenant
+              ? "supplier_distributor"
+              : user.app_metadata?.business_type_id || "retailer",
+            product_edition_id: isSupplierErpTenant
+              ? "rsp_medibill_erp"
+              : user.app_metadata?.product_edition_id || "rsp_medibill",
+            company_id: user.app_metadata?.company_id || null,
+            account_status: isSupplierErpTenant ? supplierAccountStatus : undefined,
+            demo_expiry_date: isSupplierErpTenant ? supplierDemoExpiry : undefined,
+            plan_id: isSupplierErpTenant ? supplierPlan?.plan_id : undefined,
+            subscription_expiry_date: isSupplierErpTenant ? supplierPlan?.expiry_date : undefined,
+            subscription_status: isSupplierErpTenant ? supplierPlan?.status : undefined,
+            max_users: isSupplierErpTenant ? supplierPlan?.max_users : undefined,
+            max_branches: isSupplierErpTenant ? supplierPlan?.max_branches : undefined,
+            feature_entitlements: isSupplierErpTenant ? supplierEntitlements : undefined,
+            supplier_role:
+              isSupplierErpTenant
+                ? user.app_metadata?.supplier_role || "supplier_owner"
+                : undefined,
           },
         },
       }),

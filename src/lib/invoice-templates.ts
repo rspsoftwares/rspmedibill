@@ -766,8 +766,8 @@ function enrichSaleItems(sale: Sale, medicines: Medicine[]): EnrichedItem[] {
     const rate = total > 0 ? (taxable + disc) / qty : unitMrp;
     // Keep strictly aligned with phase4-medicine-type-persistence invariant:
     // NEVER fall back `med?.units` to `med?.type`.
-    const unitLabel = med?.units?.trim() || "";
-    const packRaw = med?.pack?.trim() || "";
+    const unitLabel = String(med?.units ?? "").trim();
+    const packRaw = String(med?.pack ?? "").trim();
     const packDisplay = packRaw && unitLabel ? `${packRaw} (${unitLabel})` : packRaw || unitLabel || "—";
 
     return {

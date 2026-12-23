@@ -157,6 +157,9 @@ export type Tenant = {
   subscriptionStatus?: string;
   subscriptionExpiresAt?: string;
   companyId?: string;
+  accountStatus?: "demo" | "active";
+  demoExpiryDate?: string;
+  featureEntitlements?: Record<string, boolean>;
 };
 
 export const SUPER_ADMIN = {

@@ -259,6 +259,9 @@ class MockDatabase {
     ];
     this.authUsers = new Map();
     this.profiles = new Map();
+    this.clients = this.tenants
+      .filter((tenant) => !tenant.id.startsWith("T_PROBE"))
+      .map((tenant) => ({ id: `CL-${tenant.id}`, tenant_id: tenant.id }));
     this.rateLimiter = new DistributedRateLimiterSimulator();
     this.leaseLockManager = new DatabaseLeaseLockManager();
   }
@@ -267,6 +270,7 @@ class MockDatabase {
     const existing = this.tenants.find((t) => t.id === tenant.id);
     if (!existing) {
       this.tenants.push(tenant);
+      this.clients.push({ id: `CL-${tenant.id}`, tenant_id: tenant.id });
     }
   }
 
@@ -376,7 +380,15 @@ async function runMockedProvisionEdgeFunction({
   const isRegistrationAction = action === "register_and_provision" || Boolean(shop_name && phone);
   const isValidTenantFormat = /^T[A-Z0-9]{5,10}$/i.test(tenantId);
 
-  if (!APPROVED_TENANT_IDS.has(tenantId)) {
+  if (action === "reset_password") {
+    if (!isValidTenantFormat) {
+      return { status: 400, error: "Invalid tenant ID." };
+    }
+    const tenant = mockDb.tenants.find((t) => t.id === tenantId);
+    if (!tenant) return { status: 404, error: "Tenant does not exist." };
+    const linkedClient = mockDb.clients.find((c) => c.tenant_id === tenant.id);
+    if (!linkedClient) return { status: 404, error: "No client is linked to this tenant." };
+  } else if (!APPROVED_TENANT_IDS.has(tenantId)) {
     if (!isValidTenantFormat) {
       return { status: 403, error: `Tenant ${tenantId} is not in the approved provisioning scope.` };
     }
@@ -404,6 +416,13 @@ async function runMockedProvisionEdgeFunction({
     }
     if (!authUser) {
       return { status: 404, error: "Shop Admin authentication user not found for this tenant. Please provision the account first." };
+    }
+    const profile = mockDb.profiles.get(authUser.id);
+    if (!profile || profile.tenant_id !== tenant.id || profile.role !== "Admin" || !profile.active) {
+      return { status: 403, error: "Target Shop Admin profile does not belong to this active tenant." };
+    }
+    if (authUser.app_metadata?.tenant_id !== tenant.id) {
+      return { status: 409, error: "Auth UID tenant mismatch detected; refusing password reset." };
     }
 
     const tempPassword = temporary_password && temporary_password.length >= 12
@@ -510,6 +529,7 @@ async function runMockedProvisionEdgeFunction({
         active: true
       };
       mockDb.tenants.push(tenant);
+      mockDb.clients.push({ id: `CL-${tenant.id}`, tenant_id: tenant.id });
     }
     if (!tenant) return { status: 404, error: "Tenant does not exist." };
 
@@ -2592,5 +2612,82 @@ test("72. Login Route /login UI Integration & First-Login Password Change Contra
   assert.ok(code.includes("/[a-z]/.test(newPassword)"), "Must check lowercase letter");
   assert.ok(code.includes("/[0-9]/.test(newPassword)"), "Must check number");
   assert.ok(code.includes("newPassword !== confirmPassword"), "Must check password confirmation match");
+});
+
+test("73. Retailer password reset supports existing tenant IDs T483560 and T301588 without provisioning allowlist membership", async () => {
+  const db = new MockDatabase();
+  for (const tenantId of ["T483560", "T301588"]) {
+    db.registerTenant({
+      id: tenantId,
+      name: `Retailer ${tenantId}`,
+      admin_name: `Owner ${tenantId}`,
+      admin_phone: tenantId === "T483560" ? "7569790222" : "8885848601",
+      active: true,
+    });
+    const provision = await runMockedProvisionEdgeFunction({ tenantId, mockDb: db });
+    assert.equal(provision.status, 200, `Existing tenant ${tenantId} fixture should be provisioned`);
+
+    const tempPassword = `Reset-${tenantId}-Secure!2026`;
+    const reset = await runMockedProvisionEdgeFunction({
+      tenantId,
+      action: "reset_password",
+      temporary_password: tempPassword,
+      mockDb: db,
+    });
+    assert.equal(reset.status, 200, `${tenantId} should be resettable as an existing retailer`);
+    assert.equal(reset.credentials.tenant_id, tenantId);
+    assert.equal(reset.credentials.temp_password, tempPassword);
+    const user = [...db.authUsers.values()].find((entry) => entry.app_metadata.tenant_id === tenantId);
+    assert.equal(user.password, tempPassword);
+    assert.equal(user.app_metadata.must_change_password, true);
+  }
+});
+
+test("74. Retailer password reset rejects cross-tenant profile and Auth identity mismatches", async () => {
+  const db = new MockDatabase();
+  db.registerTenant({ id: "T483560", name: "Retailer A", admin_name: "Owner A", admin_phone: "7569790222", active: true });
+  db.registerTenant({ id: "T301588", name: "Retailer B", admin_name: "Owner B", admin_phone: "8885848601", active: true });
+  await runMockedProvisionEdgeFunction({ tenantId: "T483560", mockDb: db });
+
+  const authUser = [...db.authUsers.values()][0];
+  authUser.app_metadata.tenant_id = "T301588";
+  const authMismatch = await runMockedProvisionEdgeFunction({ tenantId: "T483560", action: "reset_password", mockDb: db });
+  assert.equal(authMismatch.status, 409);
+  assert.match(authMismatch.error, /tenant mismatch/i);
+
+  authUser.app_metadata.tenant_id = "T483560";
+  db.profiles.get(authUser.id).tenant_id = "T301588";
+  const profileMismatch = await runMockedProvisionEdgeFunction({ tenantId: "T483560", action: "reset_password", mockDb: db });
+  assert.equal(profileMismatch.status, 403);
+  assert.match(profileMismatch.error, /profile does not belong/i);
+
+  db.profiles.get(authUser.id).tenant_id = "T483560";
+  db.clients.find((client) => client.tenant_id === "T483560").tenant_id = "T301588";
+  const clientMismatch = await runMockedProvisionEdgeFunction({ tenantId: "T483560", action: "reset_password", mockDb: db });
+  assert.equal(clientMismatch.status, 404);
+  assert.match(clientMismatch.error, /no client is linked/i);
+});
+
+test("75. Retailer reset authorization is relational and new provisioning remains allowlisted", () => {
+  const source = fs.readFileSync(
+    path.resolve(__dirname, "../supabase/functions/shop-admin-provision/index.ts"),
+    "utf8",
+  );
+  assert.match(source, /if \(action === "reset_password"\)[\s\S]*?\.from\("tenants"\)[\s\S]*?\.from\("clients"\)/);
+  assert.match(source, /\.eq\("tenant_id", resetTenant\.id\)/);
+  assert.match(source, /\.eq\("tenant_id", tenant\.id\)[\s\S]*?\.eq\("role", "Admin"\)/);
+  assert.match(source, /targetAuthUser\.app_metadata\?\.tenant_id === tenant\.id/);
+  assert.match(source, /else if \(!APPROVED_TENANT_IDS\.has\(rawTenantId\)\)/);
+});
+
+test("76. Retailer reset and provisioning keep edition attribution on profiles, not tenants", () => {
+  const source = fs.readFileSync(
+    path.resolve(__dirname, "../supabase/functions/shop-admin-provision/index.ts"),
+    "utf8",
+  );
+  assert.match(source, /\.from\("profiles"\)[\s\S]*?\.select\("id, product_edition_id, business_type_id, company_id"\)/);
+  assert.match(source, /\.from\("profiles"\)[\s\S]*?\.update\(\{[\s\S]*?product_edition_id: resolvedEdition,[\s\S]*?business_type_id: resolvedBizType,[\s\S]*?company_id: resolvedCompanyId/);
+  assert.doesNotMatch(source, /\.from\("tenants"\)[\s\S]{0,240}(?:business_type_id|product_edition_id):/);
+  assert.match(source, /if \(isSupplierErp\)[\s\S]*?\.from\("tenants"\)[\s\S]*?activation_status: "pending_first_login"/);
 });
 

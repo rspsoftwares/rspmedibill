@@ -258,7 +258,7 @@ export function HospitalSettingsModal({
           </div>
         ) : (
           <div className="space-y-3 text-xs py-1">
-            <div className="grid grid-cols-2 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
               <div>
                 <span className="text-slate-400 block text-[10px]">Paper Size</span>
                 <strong>A4 (210 × 297 mm)</strong>
@@ -267,6 +267,45 @@ export function HospitalSettingsModal({
                 <span className="text-slate-400 block text-[10px]">Orientation</span>
                 <strong>Portrait</strong>
               </div>
+              <div>
+                <Label className="text-[10px] text-slate-500">Header Alignment</Label>
+                <select
+                  value={draft.print_settings.header_alignment || "left"}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      print_settings: {
+                        ...draft.print_settings,
+                        header_alignment: e.target.value as "left" | "center" | "right",
+                      },
+                    })
+                  }
+                  className="w-full h-7 px-2 border border-slate-200 rounded bg-white text-xs mt-0.5"
+                >
+                  <option value="left">Left</option>
+                  <option value="center">Center</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+              <div>
+                <Label className="text-[10px] text-slate-500">Margins (mm)</Label>
+                <Input
+                  type="number"
+                  min={5}
+                  max={25}
+                  value={draft.print_settings.margin_mm ?? 10}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      print_settings: {
+                        ...draft.print_settings,
+                        margin_mm: Math.max(5, Math.min(25, Number(e.target.value) || 10)),
+                      },
+                    })
+                  }
+                  className="h-7 text-xs mt-0.5 bg-white"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -274,9 +313,11 @@ export function HospitalSettingsModal({
                 [
                   ["show_logo", "Show Hospital Logo"],
                   ["show_qr", "Show Location QR Code"],
+                  ["show_doctor_details", "Show Doctor Details"],
+                  ["show_clinical_fields", "Show Clinical Fields (Vitals & Known Case)"],
                   ["show_visiting_hours", "Show Visiting Hours"],
                   ["show_clinical_notes", "Show Clinical Notes"],
-                  ["show_vitals", "Show Vitals / Examination"],
+                  ["show_vitals", "Show Vitals Values"],
                   ["show_disclaimer", "Show Medicolegal Disclaimer"],
                 ] as const
               ).map(([key, label]) => (

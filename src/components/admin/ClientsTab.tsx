@@ -386,9 +386,13 @@ export function ClientsTab({
     if (!selectedClient) return;
     setResettingPassword(true);
     try {
-      const tenantId = resolveApprovedTenantId(selectedClient);
+      const tenantId =
+        resolveApprovedTenantId(selectedClient) ||
+        (selectedClient.tenant_id && !selectedClient.tenant_id.startsWith("T_PROBE")
+          ? selectedClient.tenant_id.trim()
+          : null);
       if (!tenantId) {
-        toast.error(`Shop ${selectedClient.shop_name} is not mapped to an approved production tenant.`);
+        toast.error(`Shop ${selectedClient.shop_name} does not have a valid tenant ID.`);
         return;
       }
       // Generate a cryptographically secure high-entropy temporary password (14 chars)
@@ -1374,7 +1378,7 @@ export function ClientsTab({
 
               <div className="bg-slate-900 text-white rounded-lg p-4 font-mono text-xs space-y-2.5">
                 <div className="flex justify-between items-center text-slate-400 border-b border-slate-800 pb-1.5 text-[11px]">
-                  <span>SHOP ENTITY</span>
+                  <span>SHOP / COMPANY NAME</span>
                   <span className="text-white font-bold">{provisionedCredentials.shop_name}</span>
                 </div>
                 <div className="flex justify-between items-center text-slate-400 border-b border-slate-800 pb-1.5 text-[11px]">

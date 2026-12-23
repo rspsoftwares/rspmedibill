@@ -42,6 +42,7 @@ import {
   type SupplierErpState,
 } from "@/lib/supplier-erp-store";
 import { syncSupplierCompanyFromSupabase } from "@/lib/supplier-erp-supabase";
+import { evaluateSubscriptionAccess } from "@/lib/editions-plans";
 
 export interface SupplierContextValue {
   state: SupplierErpState;
@@ -73,12 +74,12 @@ const NAV_ITEMS = [
   { to: "/supplier/payments", label: "Payments / Collections", icon: IndianRupee },
   { to: "/supplier/customer-ledger", label: "Customer Ledger", icon: BookOpen },
   { to: "/supplier/supplier-ledger", label: "Supplier Ledger", icon: Truck },
-  { to: "/supplier/branches", label: "Branch Management", icon: GitBranch },
+  { to: "/supplier/branches", label: "Branch Management", icon: GitBranch, entitlement: "multiBranch" },
   { to: "/supplier/staff", label: "Staff & Permissions", icon: UserCog },
-  { to: "/supplier/reports", label: "Reports", icon: BarChart3 },
-  { to: "/supplier/gst-reports", label: "GST Reports", icon: Receipt },
+  { to: "/supplier/reports", label: "Reports", icon: BarChart3, entitlement: "advancedReports" },
+  { to: "/supplier/gst-reports", label: "GST Reports", icon: Receipt, entitlement: "gstReports" },
   { to: "/supplier/settings", label: "Settings", icon: Settings },
-  { to: "/supplier/audit", label: "Audit History", icon: History },
+  { to: "/supplier/audit", label: "Audit History", icon: History, entitlement: "auditLogs" },
 ] as const;
 
 export function SupplierPortalLayout({ children }: { children: React.ReactNode }) {
@@ -86,6 +87,7 @@ export function SupplierPortalLayout({ children }: { children: React.ReactNode }
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accessCheckTime, setAccessCheckTime] = useState(() => Date.now());
 
   const authUser = getUser();
   const activeTenant = getActiveTenant();
@@ -95,22 +97,60 @@ export function SupplierPortalLayout({ children }: { children: React.ReactNode }
   const resolvedCompanyId =
     authUser?.companyId || tenant.companyId || `SUP-${tenant.id}`;
 
-  const [state, setState] = useState<SupplierErpState>(() =>
-    loadSupplierErpState(resolvedCompanyId, {
+  const [state, setState] = useState<SupplierErpState>(() => {
+    const fallback = {
       companyId: resolvedCompanyId,
       tenantId: tenant.id,
       companyName: tenant.name || "RSP Pharma Distributors",
       ownerName: tenant.admin?.name || authUser?.name || "Owner",
       mobile: tenant.admin?.phone || authUser?.phone || "",
-      planId: tenant.planId || "standard_monthly",
-      status: tenant.subscriptionStatus || "active",
-      expiryDate: tenant.subscriptionExpiresAt,
-    })
-  );
+      planId: authUser?.planId || tenant.planId || "standard_monthly",
+      status: authUser?.subscriptionStatus || authUser?.accountStatus || tenant.subscriptionStatus || "active",
+      expiryDate: (() => {
+        const expiry = authUser?.subscriptionExpiryDate || authUser?.demoExpiryDate || tenant.subscriptionExpiresAt;
+        return expiry && /^\d{4}-\d{2}-\d{2}$/.test(expiry) ? `${expiry}T23:59:59.999Z` : expiry;
+      })(),
+      maxUsers: authUser?.maxUsers,
+      maxBranches: authUser?.maxBranches,
+      featureEntitlements: authUser?.featureEntitlements || tenant.featureEntitlements,
+    };
+    const saved = loadSupplierErpState(resolvedCompanyId, fallback);
+    if (!authUser?.featureEntitlements && !authUser?.accountStatus) return saved;
+    return {
+      ...saved,
+      entitlements: evaluateSubscriptionAccess({
+        businessTypeId: "supplier_distributor",
+        editionId: "rsp_medibill_erp",
+        planId: fallback.planId,
+        status: fallback.status,
+        expiryDate: fallback.expiryDate,
+        maxUsers: fallback.maxUsers,
+        maxBranches: fallback.maxBranches,
+        featureEntitlements: fallback.featureEntitlements,
+      }),
+    };
+  });
 
   const [activeBranchId, setActiveBranchId] = useState<string>(
     () => authUser?.branchId || state.branches[0]?.id || "all"
   );
+
+  const routeEntitlement = NAV_ITEMS.find((item) =>
+    location.pathname === item.to || location.pathname.startsWith(item.to + "/")
+  )?.entitlement;
+  const routeFeatureEnabled = !routeEntitlement || state.entitlements.featureEntitlements[routeEntitlement];
+  const expiryTimestamp = state.entitlements.expiryDate ? Date.parse(state.entitlements.expiryDate) : Number.NaN;
+  const supplierAccessWritable = state.entitlements.writable &&
+    (!Number.isFinite(expiryTimestamp) || expiryTimestamp >= accessCheckTime);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setAccessCheckTime(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!routeFeatureEnabled) navigate({ to: "/supplier/dashboard", replace: true });
+  }, [navigate, routeFeatureEnabled]);
 
   const refreshRemote = useCallback(async () => {
     const remote = await syncSupplierCompanyFromSupabase(tenant.id);
@@ -156,7 +196,7 @@ export function SupplierPortalLayout({ children }: { children: React.ReactNode }
 
   const navContent = (
     <nav className="flex-1 overflow-y-auto px-2 py-3 space-y-0.5">
-      {NAV_ITEMS.map((item) => {
+      {NAV_ITEMS.filter((item) => !item.entitlement || state.entitlements.featureEntitlements[item.entitlement]).map((item) => {
         const active =
           location.pathname === item.to || location.pathname.startsWith(item.to + "/");
         const Icon = item.icon;
@@ -322,7 +362,11 @@ export function SupplierPortalLayout({ children }: { children: React.ReactNode }
           )}
 
           <main className="flex-1 p-3 sm:p-6 max-w-[1440px] w-full mx-auto">
-            {children}
+            {!supplierAccessWritable ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-950">
+                {state.entitlements.blockedReason || "Supplier ERP access is currently restricted."}
+              </div>
+            ) : routeFeatureEnabled ? children : null}
           </main>
         </div>
       </div>

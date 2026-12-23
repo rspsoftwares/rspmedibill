@@ -2,6 +2,7 @@ import { createFileRoute, Outlet, redirect, useRouterState } from "@tanstack/rea
 import { SupplierPortalLayout } from "@/components/supplier/SupplierPortalLayout";
 import { getOrRestoreSession } from "@/lib/auth";
 import { listTenants } from "@/lib/tenant";
+import { supabase } from "@/lib/supabase";
 
 export const Route = createFileRoute("/supplier")({
   beforeLoad: async ({ location }) => {
@@ -13,9 +14,19 @@ export const Route = createFileRoute("/supplier")({
       if (!user) {
         throw redirect({ to: "/login" });
       }
+      // Enforce mandatory first-login / reset password change before accessing any ERP route
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (data?.session?.user?.app_metadata?.must_change_password === true) {
+          throw redirect({ to: "/login" });
+        }
+      } catch (err: any) {
+        if (err?.to === "/login") throw err;
+      }
+
       const tenant = listTenants().find((t) => t.id === user.tenantId);
       const edition = user.productEditionId || tenant?.productEditionId;
-      if (edition && edition !== "rsp_medibill_erp") {
+      if (edition !== "rsp_medibill_erp") {
         throw redirect({ to: "/" });
       }
     }

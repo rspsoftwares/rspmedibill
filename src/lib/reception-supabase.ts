@@ -1,4 +1,13 @@
 import { supabase } from "@/lib/supabase";
+import {
+  type ReceptionService,
+  type ReceptionServiceCategory,
+  type ReceptionSelectedServiceItem,
+  type ReceptionInvoice,
+  type ReceptionInvoiceItem,
+  type ReceptionPaymentMode,
+  classifyServiceCategory,
+} from "@/lib/reception-billing";
 
 export type ReceptionGender = "Male" | "Female" | "Other";
 export type ReceptionAgeUnit = "Years" | "Months" | "Days";
@@ -9,10 +18,14 @@ export interface ReceptionPrintSettings {
   orientation: "portrait";
   show_logo: boolean;
   show_qr: boolean;
+  show_doctor_details: boolean;
+  show_clinical_fields: boolean;
   show_visiting_hours: boolean;
   show_clinical_notes: boolean;
   show_vitals: boolean;
   show_disclaimer: boolean;
+  header_alignment: "left" | "center" | "right";
+  margin_mm: number;
 }
 
 export interface ReceptionVisitingHours {
@@ -79,6 +92,7 @@ export interface ReceptionVisit {
   op_type: ReceptionOpType;
   doctor_id?: string | null;
   doctor_name?: string | null;
+  op_fee?: number | null;
   clinical_notes?: string | null;
   bp?: string | null;
   spo2?: string | null;
@@ -100,10 +114,14 @@ export const DEFAULT_PRINT_SETTINGS: ReceptionPrintSettings = {
   orientation: "portrait",
   show_logo: true,
   show_qr: true,
+  show_doctor_details: true,
+  show_clinical_fields: true,
   show_visiting_hours: true,
   show_clinical_notes: true,
   show_vitals: true,
   show_disclaimer: true,
+  header_alignment: "left",
+  margin_mm: 10,
 };
 
 export const DEFAULT_VISITING_HOURS: ReceptionVisitingHours = {
@@ -648,4 +666,308 @@ export async function createFollowUpOpVisit(params: {
     throw new Error(rpcRes?.error || "Failed to create OP visit.");
   }
   return rpcRes.visit as ReceptionVisit;
+}
+
+// ==============================================================================
+// Services, OP Billing, Invoices & Payments (Migration 054)
+// ==============================================================================
+
+export async function fetchReceptionServices(
+  tenantId: string,
+  activeOnly = false
+): Promise<ReceptionService[]> {
+  let query = supabase
+    .from("reception_services")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .order("service_name", { ascending: true });
+
+  if (activeOnly) {
+    query = query.eq("active", true);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    console.warn("[Reception] fetchReceptionServices:", error.message);
+    return [];
+  }
+  return (data || []) as ReceptionService[];
+}
+
+export async function seedDefaultReceptionServices(tenantId: string): Promise<void> {
+  const { error } = await supabase.rpc("fn_reception_seed_default_services", {
+    p_tenant_id: tenantId,
+  });
+  if (error) {
+    console.warn("[Reception] seedDefaultReceptionServices:", error.message);
+  }
+}
+
+export async function createReceptionService(params: {
+  tenantId: string;
+  serviceName: string;
+  description?: string;
+  defaultAmount: number;
+  allowAmountEdit?: boolean;
+  serviceCategory?: ReceptionServiceCategory;
+  createdBy?: string;
+}): Promise<ReceptionService> {
+  const name = params.serviceName.trim();
+  if (name.length < 2) {
+    throw new Error("Service Name is required (minimum 2 characters).");
+  }
+  const amount = Math.max(0, Number(params.defaultAmount) || 0);
+  const category = classifyServiceCategory(name, params.serviceCategory);
+  const now = new Date().toISOString();
+
+  const { data, error } = await supabase
+    .from("reception_services")
+    .insert({
+      tenant_id: params.tenantId,
+      service_name: name,
+      description: params.description?.trim() || null,
+      default_amount: amount,
+      allow_amount_edit: params.allowAmountEdit ?? true,
+      service_category: category,
+      active: true,
+      created_by: params.createdBy || null,
+      created_at: now,
+      updated_at: now,
+    })
+    .select()
+    .single();
+
+  if (error) {
+    if (error.code === "23505") {
+      throw new Error(`Service "${name}" already exists.`);
+    }
+    throw new Error(error.message || "Failed to create service.");
+  }
+  return data as ReceptionService;
+}
+
+export async function updateReceptionService(
+  serviceId: string,
+  tenantId: string,
+  patch: {
+    serviceName: string;
+    description?: string;
+    defaultAmount: number;
+    allowAmountEdit?: boolean;
+    active?: boolean;
+  }
+): Promise<ReceptionService> {
+  const name = patch.serviceName.trim();
+  if (name.length < 2) {
+    throw new Error("Service Name is required (minimum 2 characters).");
+  }
+  const amount = Math.max(0, Number(patch.defaultAmount) || 0);
+  const category = classifyServiceCategory(name);
+
+  const { data, error } = await supabase
+    .from("reception_services")
+    .update({
+      service_name: name,
+      ...(patch.description !== undefined ? { description: patch.description.trim() || null } : {}),
+      default_amount: amount,
+      ...(patch.allowAmountEdit !== undefined ? { allow_amount_edit: patch.allowAmountEdit } : {}),
+      ...(patch.active !== undefined ? { active: patch.active } : {}),
+      service_category: category,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", serviceId)
+    .eq("tenant_id", tenantId)
+    .select()
+    .single();
+
+  if (error || !data) {
+    if (error?.code === "23505") {
+      throw new Error(`Service "${name}" already exists.`);
+    }
+    throw new Error(error?.message || "Failed to update service.");
+  }
+  return data as ReceptionService;
+}
+
+export async function toggleReceptionServiceActive(
+  serviceId: string,
+  tenantId: string,
+  active: boolean
+): Promise<ReceptionService> {
+  const { data, error } = await supabase
+    .from("reception_services")
+    .update({ active, updated_at: new Date().toISOString() })
+    .eq("id", serviceId)
+    .eq("tenant_id", tenantId)
+    .select()
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || "Failed to update service status.");
+  }
+  return data as ReceptionService;
+}
+
+export async function fetchReceptionInvoices(tenantId: string): Promise<ReceptionInvoice[]> {
+  const { data, error } = await supabase
+    .from("reception_invoices")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .order("invoice_date", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    console.warn("[Reception] fetchReceptionInvoices:", error.message);
+    return [];
+  }
+  return (data || []) as ReceptionInvoice[];
+}
+
+export async function fetchReceptionInvoiceItems(tenantId: string): Promise<ReceptionInvoiceItem[]> {
+  const { data, error } = await supabase
+    .from("reception_invoice_items")
+    .select("*")
+    .eq("tenant_id", tenantId)
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    console.warn("[Reception] fetchReceptionInvoiceItems:", error.message);
+    return [];
+  }
+  return (data || []) as ReceptionInvoiceItem[];
+}
+
+export async function registerPatientAndVisitWithBilling(params: {
+  tenantId: string;
+  patientId?: string | null;
+  patientName?: string;
+  gender?: ReceptionGender;
+  age?: number;
+  ageUnit?: ReceptionAgeUnit;
+  mobileNumber?: string;
+  address?: string;
+  uhid?: string;
+  opType: ReceptionOpType;
+  doctorId?: string | null;
+  doctorName?: string;
+  visitDate: string;
+  visitTime: string;
+  opFee: number;
+  services: ReceptionSelectedServiceItem[];
+  paymentMode: ReceptionPaymentMode;
+  cashAmount: number;
+  onlineAmount: number;
+  transactionRef?: string;
+  idempotencyKey?: string;
+  clinicalNotes?: string;
+  bp?: string;
+  spo2?: string;
+  pulse?: string;
+  nextVisitDate?: string;
+  createdBy?: string;
+}): Promise<{
+  patient: ReceptionPatient;
+  visit: ReceptionVisit;
+  invoice: ReceptionInvoice;
+  duplicatePrevented?: boolean;
+}> {
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+    "fn_reception_register_with_billing",
+    {
+      p_tenant_id: params.tenantId,
+      p_patient_id: params.patientId || null,
+      p_patient_name: params.patientName?.trim() || null,
+      p_gender: params.gender || "Male",
+      p_age: params.age ?? 0,
+      p_age_unit: params.ageUnit || "Years",
+      p_mobile_number: params.mobileNumber?.trim() || null,
+      p_address: params.address?.trim() || null,
+      p_uhid: params.uhid?.trim().toUpperCase() || null,
+      p_op_type: params.opType,
+      p_doctor_id: params.doctorId || null,
+      p_doctor_name: params.doctorName?.trim() || null,
+      p_visit_date: params.visitDate,
+      p_visit_time: params.visitTime,
+      p_op_fee: Math.max(0, Number(params.opFee) || 0),
+      p_services: params.services,
+      p_payment_mode: params.paymentMode,
+      p_cash_amount: Math.max(0, Number(params.cashAmount) || 0),
+      p_online_amount: Math.max(0, Number(params.onlineAmount) || 0),
+      p_transaction_ref: params.transactionRef?.trim() || null,
+      p_idempotency_key: params.idempotencyKey || null,
+      p_clinical_notes: params.clinicalNotes?.trim() || null,
+      p_bp: params.bp?.trim() || null,
+      p_spo2: params.spo2?.trim() || null,
+      p_pulse: params.pulse?.trim() || null,
+      p_next_visit_date: params.nextVisitDate || null,
+      p_created_by: params.createdBy || null,
+    }
+  );
+
+  if (rpcErr) {
+    if (rpcErr.code === "PGRST202" || rpcErr.message?.includes("schema cache")) {
+      throw new Error(
+        "Reception Billing database RPC is not deployed yet. Please execute Migration 054 in Supabase SQL Editor and run `NOTIFY pgrst, 'reload schema';`."
+      );
+    }
+    throw new Error(rpcErr.message);
+  }
+  if (!rpcRes?.success) {
+    throw new Error(rpcRes?.error || "Failed to register patient and generate invoice.");
+  }
+
+  return {
+    patient: rpcRes.patient as ReceptionPatient,
+    visit: rpcRes.visit as ReceptionVisit,
+    invoice: rpcRes.invoice as ReceptionInvoice,
+    duplicatePrevented: Boolean(rpcRes.duplicate_prevented),
+  };
+}
+
+export async function createAdditionalServicesInvoice(params: {
+  tenantId: string;
+  patientId: string;
+  invoiceDate: string;
+  services: ReceptionSelectedServiceItem[];
+  paymentMode: ReceptionPaymentMode;
+  cashAmount: number;
+  onlineAmount: number;
+  transactionRef?: string;
+  idempotencyKey?: string;
+  notes?: string;
+  createdBy?: string;
+}): Promise<{ invoice: ReceptionInvoice; duplicatePrevented?: boolean }> {
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc(
+    "fn_reception_create_service_invoice",
+    {
+      p_tenant_id: params.tenantId,
+      p_patient_id: params.patientId,
+      p_invoice_date: params.invoiceDate,
+      p_services: params.services,
+      p_payment_mode: params.paymentMode,
+      p_cash_amount: Math.max(0, Number(params.cashAmount) || 0),
+      p_online_amount: Math.max(0, Number(params.onlineAmount) || 0),
+      p_transaction_ref: params.transactionRef?.trim() || null,
+      p_idempotency_key: params.idempotencyKey || null,
+      p_notes: params.notes?.trim() || null,
+      p_created_by: params.createdBy || null,
+    }
+  );
+
+  if (rpcErr) {
+    if (rpcErr.code === "PGRST202" || rpcErr.message?.includes("schema cache")) {
+      throw new Error(
+        "Reception Services Billing RPC is not deployed yet. Please execute Migration 054 in Supabase SQL Editor and run `NOTIFY pgrst, 'reload schema';`."
+      );
+    }
+    throw new Error(rpcErr.message);
+  }
+  if (!rpcRes?.success) {
+    throw new Error(rpcRes?.error || "Failed to save additional services invoice.");
+  }
+
+  return {
+    invoice: rpcRes.invoice as ReceptionInvoice,
+    duplicatePrevented: Boolean(rpcRes.duplicate_prevented),
+  };
 }

@@ -155,7 +155,7 @@ serve(async (req: Request) => {
     // Check profiles where phone = cleanPhone and active = true
     const { data: profileList, error: profileErr } = await supabaseAdmin
       .from("profiles")
-      .select("id, tenant_id, employee_id, name, phone, email, role, active, must_change_password")
+      .select("id, tenant_id, employee_id, name, phone, email, role, active, must_change_password, product_edition_id, business_type_id, company_id")
       .eq("phone", cleanPhone)
       .eq("active", true);
 
@@ -215,7 +215,7 @@ serve(async (req: Request) => {
     // Verify tenant is active
     const { data: tenant, error: tenantErr } = await supabaseAdmin
       .from("tenants")
-      .select("id, name, admin_name, active, business_type_id, product_edition_id")
+      .select("id, name, admin_name, active, type, app_access")
       .eq("id", targetTenantId)
       .eq("active", true)
       .maybeSingle();
@@ -225,7 +225,7 @@ serve(async (req: Request) => {
       return genericErrorResponse(401);
     }
 
-    if (tenant.product_edition_id === "rsp_medibill_entrepreneur") {
+    if (profile?.product_edition_id === "rsp_medibill_entrepreneur") {
       await artificialDelay(250);
       return new Response(
         JSON.stringify({ success: false, error: "RSP MediBill Entrepreneur Edition is not available yet." }),
@@ -336,6 +336,18 @@ serve(async (req: Request) => {
     const mustChangePassword =
       Boolean(user.app_metadata?.must_change_password) ||
       Boolean(profile?.must_change_password);
+    const isSupplierErp = tenant.type === "Supplier" &&
+      Array.isArray(tenant.app_access) && tenant.app_access.includes("supplier_erp");
+    const productEditionId = isSupplierErp
+      ? "rsp_medibill_erp"
+      : profile?.product_edition_id || user.app_metadata?.product_edition_id || "rsp_medibill";
+    if (productEditionId === "rsp_medibill_entrepreneur") {
+      await supabaseAnon.auth.signOut();
+      return new Response(
+        JSON.stringify({ success: false, error: "RSP MediBill Entrepreneur Edition is not available yet." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     // 7. Return Authenticated Session
     return new Response(
@@ -356,8 +368,15 @@ serve(async (req: Request) => {
             admin_name: tenant.admin_name,
             role: profile?.role || role,
             must_change_password: mustChangePassword,
-            business_type_id: tenant.business_type_id || "retailer",
-            product_edition_id: tenant.product_edition_id || "rsp_medibill",
+            business_type_id: isSupplierErp
+              ? profile?.business_type_id || user.app_metadata?.business_type_id || "supplier_distributor"
+              : profile?.business_type_id || user.app_metadata?.business_type_id || "retailer",
+            product_edition_id: productEditionId,
+            company_id: profile?.company_id || user.app_metadata?.company_id || null,
+            supplier_role:
+              isSupplierErp
+                ? user.app_metadata?.supplier_role || "supplier_owner"
+                : undefined,
           },
         },
       }),

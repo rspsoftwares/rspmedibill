@@ -53,9 +53,9 @@ import { sb_insertTenant } from "@/lib/tenant-supabase";
 import { createInitialSupplierErpState, saveSupplierErpState } from "@/lib/supplier-erp-store";
 import {
   checkSupplierDuplicates,
-  sendSupplierActivationInvite,
   uploadSupplierLogoToStorage,
 } from "@/lib/superadmin-dashboard";
+import { sb_provisionSupplierAuth } from "@/lib/supplier-auth-supabase";
 import { toast } from "sonner";
 
 export const SUPPLIER_DRAFT_STORAGE_KEY = "rsp_supplier_registration_draft_v1";
@@ -291,6 +291,9 @@ export function SupplierRegistrationWizard({
     activationStatus: string;
     emailDispatched: boolean;
     activationUrl?: string;
+    temp_password?: string;
+    internal_email?: string;
+    provision_notice?: string;
   } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
@@ -659,7 +662,7 @@ export function SupplierRegistrationWizard({
           plan_id: form.planId,
           subscription_start_date: form.startDate,
           subscription_expiry_date: form.expiryDate,
-          trial_days: form.trialDays,
+          trial_days: form.accountStatus === "active" ? 0 : form.trialDays,
           renewal_status: form.accountStatus === "active" ? "auto_renew" : "trial",
           admin_notes: form.adminNotes.trim() || undefined,
         },
@@ -667,16 +670,29 @@ export function SupplierRegistrationWizard({
         "Main Admin"
       );
 
-      // 5. Trigger Passwordless Activation Invite (Edge Function)
-      const inviteRes = await sendSupplierActivationInvite({
-        clientId: createdClient.id,
-        tenantId,
-        companyId: supplierId,
-        companyName: form.companyName.trim(),
-        ownerName: form.ownerName.trim(),
-        mobile: cleanPhone,
+      // 5. Provision dedicated Supplier Auth user with cryptographic temporary password & must_change_password = true
+      const provRes = await sb_provisionSupplierAuth({
+        client_id: createdClient.id,
+        tenant_id: tenantId,
+        company_name: form.companyName.trim(),
+        admin_name: form.ownerName.trim(),
         email: form.email.trim(),
+        phone: cleanPhone,
+        company_id: supplierId,
       });
+
+      let provTempPass: string | undefined;
+      let resolvedSupplierId = supplierId;
+      let provEmail = `supplier.${tenantId.toLowerCase()}@internal.rspmedibill.com`;
+      let provNotice: string | undefined;
+      if (!provRes.success) {
+        provNotice = provRes.error || "Account created, but temporary password provisioning requires Edge Function deployment.";
+        toast.warning(provNotice);
+      } else if (provRes.credentials) {
+        provTempPass = provRes.credentials.temp_password;
+        provEmail = provRes.credentials.internal_email || provEmail;
+        resolvedSupplierId = provRes.credentials.company_id || supplierId;
+      }
 
       try {
         localStorage.removeItem(SUPPLIER_DRAFT_STORAGE_KEY);
@@ -686,22 +702,20 @@ export function SupplierRegistrationWizard({
 
       setCreatedResult({
         clientId: createdClient.id,
-        supplierId,
+        supplierId: resolvedSupplierId,
         tenantId,
         companyName: form.companyName.trim(),
         ownerName: form.ownerName.trim(),
         mobile: cleanPhone,
         email: form.email.trim(),
-        activationStatus: inviteRes.activationStatus || (inviteRes.emailDispatched ? "invited" : "pending_activation"),
-        emailDispatched: inviteRes.emailDispatched,
-        activationUrl: inviteRes.activationUrl,
+        activationStatus: "Pending First Login",
+        emailDispatched: false,
+        temp_password: provTempPass,
+        internal_email: provEmail,
+        provision_notice: provNotice,
       });
 
-      toast.success(
-        inviteRes.emailDispatched
-          ? `Supplier ${createdClient.id} created & activation email sent!`
-          : `Supplier ${createdClient.id} created! Share the onboarding link with owner.`
-      );
+      toast.success(`Supplier ERP ${createdClient.id} created! Share temporary credentials with the owner.`);
       onSuccess(createdClient);
     } catch (e: any) {
       toast.error(`Failed to create supplier account: ${e.message}`);
@@ -756,33 +770,79 @@ export function SupplierRegistrationWizard({
           <div className="flex justify-between items-center pt-1 border-t border-slate-200">
             <span className="text-slate-500">Activation Status</span>
             <Badge className="bg-amber-100 text-amber-800 border-0 text-[10px] font-bold">
-              {createdResult.emailDispatched
-                ? "Activation Invite Sent via Email"
-                : "Pending Owner Activation"}
+              {createdResult.activationStatus}
             </Badge>
           </div>
         </div>
 
-        {createdResult.activationUrl && (
-          <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-lg space-y-2">
-            <div className="font-bold text-[#003B6F]">First-Login Self-Activation Link</div>
-            <p className="text-[11px] text-slate-600 break-all font-mono">
-              {createdResult.activationUrl}
-            </p>
+        {createdResult.temp_password && (
+          <div className="p-3.5 bg-slate-900 text-white rounded-xl space-y-2">
+            <div className="text-[10px] text-amber-400 uppercase tracking-wider font-bold">
+              One-Time Temporary Password (Owner must change on first login)
+            </div>
+            <div className="bg-black/60 border border-slate-700 rounded-md p-2.5 text-emerald-400 font-mono text-sm tracking-wide select-all break-all">
+              {createdResult.temp_password}
+            </div>
             <Button
               type="button"
               size="sm"
-              variant="outline"
-              className="h-7 text-xs bg-white gap-1.5"
+              className="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
               onClick={() => {
-                navigator.clipboard.writeText(createdResult.activationUrl!);
+                navigator.clipboard.writeText(
+                  `Company: ${createdResult.companyName}\nMobile: ${createdResult.mobile}\nTemporary Password: ${createdResult.temp_password}`
+                );
                 setCopiedLink(true);
-                toast.success("Activation link copied!");
+                toast.success("Temporary credentials copied!");
                 setTimeout(() => setCopiedLink(false), 2500);
               }}
             >
               {copiedLink ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedLink ? "Link Copied" : "Copy Activation Link"}
+              {copiedLink ? "Credentials Copied" : "Copy Credentials"}
+            </Button>
+          </div>
+        )}
+
+        {createdResult.provision_notice && (
+          <div className="p-3 bg-rose-50 border border-rose-200 text-rose-900 rounded-lg text-[11px] space-y-2">
+            <div>
+              <strong>Auth Provisioning Notice:</strong> {createdResult.provision_notice}
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs bg-white border-rose-300 text-rose-800 hover:bg-rose-100"
+              onClick={async () => {
+                const retryRes = await sb_provisionSupplierAuth({
+                  client_id: createdResult.clientId,
+                  tenant_id: createdResult.tenantId,
+                  company_name: createdResult.companyName,
+                  admin_name: createdResult.ownerName,
+                  email: createdResult.email,
+                  phone: createdResult.mobile,
+                  company_id: createdResult.supplierId,
+                });
+                if (!retryRes.success) {
+                  toast.error(retryRes.error || "Retry provisioning failed.");
+                  setCreatedResult((prev) =>
+                    prev ? { ...prev, provision_notice: retryRes.error || "Retry failed." } : prev
+                  );
+                } else if (retryRes.credentials) {
+                  toast.success("Supabase Auth user & temporary password provisioned!");
+                  setCreatedResult((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          temp_password: retryRes.credentials!.temp_password,
+                          internal_email: retryRes.credentials!.internal_email,
+                          provision_notice: undefined,
+                        }
+                      : prev
+                  );
+                }
+              }}
+            >
+              Retry Auth Provisioning
             </Button>
           </div>
         )}
@@ -1288,14 +1348,15 @@ export function SupplierRegistrationWizard({
                 <div className="bg-white rounded-lg p-2 border border-blue-100 flex items-center gap-2">
                   <Mail className="h-3.5 w-3.5 text-[#00A86B] shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-[10px] text-slate-400">Activation Invitation Email</div>
+                    <div className="text-[10px] text-slate-400">Owner Email Address</div>
                     <div className="font-medium text-slate-900 truncate">{form.email}</div>
                   </div>
                 </div>
               </div>
               <p className="text-[11px] text-slate-600">
-                An activation link will be sent to the supplier owner&rsquo;s email. On first login,
-                they verify via mobile OTP and set their own private password.
+                The owner signs in with this mobile number and a one-time temporary password.
+                The password is shown to the authorized Super Admin after account creation and
+                must be changed on first login.
               </p>
             </div>
 
@@ -1538,9 +1599,8 @@ export function SupplierRegistrationWizard({
             <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-900 flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#00A86B] shrink-0" />
               <span>
-                Clicking <strong>Create Supplier Account</strong> will register this supplier
-                atomically and send a passwordless activation invite to{" "}
-                <strong>{form.email}</strong>.
+                Clicking <strong>Create Supplier Account</strong> will register the existing
+                Supplier client and prepare first-login credentials for the authorized Super Admin.
               </span>
             </div>
           </div>

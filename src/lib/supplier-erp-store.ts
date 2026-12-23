@@ -703,6 +703,7 @@ export function createInitialSupplierErpState(params: {
   expiryDate?: string;
   maxUsers?: number;
   maxBranches?: number;
+  featureEntitlements?: Record<string, boolean>;
 }): SupplierErpState {
   const nowIso = new Date().toISOString();
   const hqBranchId = `BR-${params.tenantId}-HQ`;
@@ -772,6 +773,7 @@ export function createInitialSupplierErpState(params: {
     expiryDate: params.expiryDate,
     maxUsers: params.maxUsers ?? 10,
     maxBranches: params.maxBranches ?? 5,
+    featureEntitlements: params.featureEntitlements,
   });
 
   return {

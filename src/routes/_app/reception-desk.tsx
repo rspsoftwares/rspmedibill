@@ -35,9 +35,15 @@ import {
   Edit,
   Trash2,
   Power,
+  FlaskConical,
+  IndianRupee,
+  Receipt,
+  UserCheck,
 } from "lucide-react";
 import { useTenant } from "@/lib/tenant";
 import { getUser } from "@/lib/auth";
+import { useStore } from "@/lib/store";
+import { printReceipt } from "@/lib/print";
 import {
   type ReceptionHospitalSettings,
   type ReceptionPatient,
@@ -51,6 +57,11 @@ import {
   fetchReceptionPatients,
   fetchReceptionVisits,
   fetchReceptionDoctors,
+  fetchReceptionServices,
+  seedDefaultReceptionServices,
+  createReceptionService,
+  fetchReceptionInvoices,
+  fetchReceptionInvoiceItems,
   createReceptionDoctor,
   updateReceptionDoctor,
   toggleReceptionDoctorActive,
@@ -61,11 +72,25 @@ import {
   getIstTimeString,
   formatSuggestedUhid,
   validateReceptionRegistrationInput,
-  registerPatientAndVisit,
+  registerPatientAndVisitWithBilling,
   createFollowUpOpVisit,
 } from "@/lib/reception-supabase";
-import { OpFormPrintSheet } from "@/components/reception/OpFormPrintSheet";
+import {
+  type ReceptionService,
+  type ReceptionSelectedServiceItem,
+  type ReceptionInvoice,
+  type ReceptionInvoiceItem,
+  type ReceptionPaymentMode,
+  calculatePaymentBreakdown,
+  computeNextDailyTokenPreview,
+  buildReceptionSaleAdapter,
+  roundMoney,
+} from "@/lib/reception-billing";
+import { printReceptionOPForm } from "@/components/reception/ReceptionOPPrintTemplate";
 import { HospitalSettingsModal } from "@/components/reception/HospitalSettingsModal";
+import { AdditionalServicesTab } from "@/components/reception/AdditionalServicesTab";
+import { ReceptionReportsTab } from "@/components/reception/ReceptionReportsTab";
+import { ReceptionVisitsSummaryCard } from "@/components/reception/ReceptionVisitsSummaryCard";
 
 export const Route = createFileRoute("/_app/reception-desk")({
   head: () => ({
@@ -77,11 +102,12 @@ export const Route = createFileRoute("/_app/reception-desk")({
   component: ReceptionDeskPage,
 });
 
-type DeskTab = "registration" | "patients" | "visits" | "doctors" | "reports";
+type DeskTab = "registration" | "services" | "patients" | "visits" | "doctors" | "reports";
 
 function ReceptionDeskPage() {
   const tenant = useTenant();
   const user = getUser();
+  const printer = useStore((s) => s.printer);
   const tenantId = tenant?.id || user?.tenantId || "T001";
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -99,18 +125,46 @@ function ReceptionDeskPage() {
   const [patients, setPatients] = useState<ReceptionPatient[]>([]);
   const [visits, setVisits] = useState<ReceptionVisit[]>([]);
   const [doctors, setDoctors] = useState<ReceptionDoctor[]>([]);
+  const [services, setServices] = useState<ReceptionService[]>([]);
+  const [invoices, setInvoices] = useState<ReceptionInvoice[]>([]);
+  const [invoiceItems, setInvoiceItems] = useState<ReceptionInvoiceItem[]>([]);
 
   // Registration Form State
+  const [repeatPatientId, setRepeatPatientId] = useState<string | null>(null);
   const [patientName, setPatientName] = useState("");
   const [uhid, setUhid] = useState("");
   const [gender, setGender] = useState<ReceptionGender>("Male");
   const [age, setAge] = useState("");
   const [ageUnit, setAgeUnit] = useState<ReceptionAgeUnit>("Years");
+  const [mobileLookupInput, setMobileLookupInput] = useState("");
+  const [mobileSearchMatches, setMobileSearchMatches] = useState<ReceptionPatient[]>([]);
+  const [mobileSearchStatus, setMobileSearchStatus] = useState<"idle" | "found" | "not_found">("idle");
   const [mobileNumber, setMobileNumber] = useState("");
   const [opType, setOpType] = useState<ReceptionOpType>("Registered");
   const [selectedDoctorId, setSelectedDoctorId] = useState<string>("");
   const [visitDate, setVisitDate] = useState(() => getIstDateString());
   const [visitTime, setVisitTime] = useState(() => getIstTimeString());
+  const [includeOpConsultation, setIncludeOpConsultation] = useState(true);
+  const [opFeeInput, setOpFeeInput] = useState("300");
+  const [selectedRegServices, setSelectedRegServices] = useState<Record<string, { amount: string; quantity: number }>>({});
+  const [regPaymentMode, setRegPaymentMode] = useState<ReceptionPaymentMode>("Cash");
+  const [regCashInput, setRegCashInput] = useState("");
+  const [regOnlineInput, setRegOnlineInput] = useState("");
+  const [regTxRef, setRegTxRef] = useState("");
+  const [regIdempKey, setRegIdempKey] = useState(() => crypto.randomUUID());
+  const [lastRegInvoice, setLastRegInvoice] = useState<{
+    invoice: ReceptionInvoice;
+    items: ReceptionInvoiceItem[];
+    patient: ReceptionPatient;
+  } | null>(null);
+
+  // Quick Add Service Modal inside Registration
+  const [quickSvcOpen, setQuickSvcOpen] = useState(false);
+  const [quickSvcName, setQuickSvcName] = useState("");
+  const [quickSvcDesc, setQuickSvcDesc] = useState("");
+  const [quickSvcAmount, setQuickSvcAmount] = useState("");
+  const [savingQuickSvc, setSavingQuickSvc] = useState(false);
+
   const [address, setAddress] = useState("");
   const [clinicalNotes, setClinicalNotes] = useState("");
   const [bp, setBp] = useState("");
@@ -131,10 +185,10 @@ function ReceptionDeskPage() {
   const [reportFrom, setReportFrom] = useState(() => getIstDateString());
   const [reportTo, setReportTo] = useState(() => getIstDateString());
 
-  // Direct Print State (NO Print Preview UI/Modal)
-  const [directPrintData, setDirectPrintData] = useState<{
-    patient: Partial<ReceptionPatient>;
-    visit: Partial<ReceptionVisit>;
+  const [viewingInvoice, setViewingInvoice] = useState<{
+    patient: ReceptionPatient;
+    invoice: ReceptionInvoice;
+    items: ReceptionInvoiceItem[];
   } | null>(null);
 
   // Patient History / Follow-up Dialog
@@ -168,35 +222,66 @@ function ReceptionDeskPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // Cleanup print portal after browser print dialog closes
-  useEffect(() => {
-    const handleAfterPrint = () => setDirectPrintData(null);
-    window.addEventListener("afterprint", handleAfterPrint);
-    return () => window.removeEventListener("afterprint", handleAfterPrint);
-  }, []);
-
   const triggerDirectA4Print = (patient: Partial<ReceptionPatient>, visit: Partial<ReceptionVisit>) => {
-    setDirectPrintData({ patient, visit });
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        window.print();
-      }, 60);
-    });
+    try {
+      const matchedDoctor =
+        doctors.find(
+          (d) =>
+            (visit.doctor_id && d.id === visit.doctor_id) ||
+            (visit.doctor_name && d.doctor_name === visit.doctor_name)
+        ) || null;
+      printReceptionOPForm({
+        settings,
+        logoUrl,
+        qrUrl,
+        patient,
+        visit,
+        doctor: matchedDoctor,
+      });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to open OP form print view.");
+    }
+  };
+
+  const triggerDirectInvoicePrint = (
+    patient: Partial<ReceptionPatient>,
+    invoice: ReceptionInvoice,
+    items: ReceptionInvoiceItem[]
+  ) => {
+    try {
+      const adaptedSale = buildReceptionSaleAdapter({ invoice, items, patient });
+      const receptionPrinter = {
+        ...printer,
+        storeName: settings.hospital_name || printer.storeName,
+        storeAddress: settings.address || printer.storeAddress,
+        storePhone: settings.phone_1 || printer.storePhone,
+      };
+      printReceipt(adaptedSale as any, receptionPrinter, [], { autoPrint: true });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to open invoice print view.");
+    }
   };
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [s, pList, vList, dList] = await Promise.all([
+      await seedDefaultReceptionServices(tenantId).catch(() => { });
+      const [s, pList, vList, dList, svcList, invList, itemList] = await Promise.all([
         fetchReceptionHospitalSettings(tenantId, tenant?.name),
         fetchReceptionPatients(tenantId),
         fetchReceptionVisits(tenantId),
         fetchReceptionDoctors(tenantId, false),
+        fetchReceptionServices(tenantId, false),
+        fetchReceptionInvoices(tenantId),
+        fetchReceptionInvoiceItems(tenantId),
       ]);
       setSettings(s);
       setPatients(pList);
       setVisits(vList);
       setDoctors(dList);
+      setServices(svcList);
+      setInvoices(invList);
+      setInvoiceItems(itemList);
 
       const firstActiveDoc = dList.find((d) => d.active);
       if (firstActiveDoc) {
@@ -240,19 +325,132 @@ function ReceptionDeskPage() {
     return m;
   }, [patients]);
 
-  const nextTokenPreview = useMemo(() => {
-    const maxTok = visits
-      .filter((v) => v.visit_date === visitDate)
-      .reduce((max, v) => Math.max(max, v.token_number), 0);
-    return maxTok + 1;
-  }, [visits, visitDate]);
+  const activeServices = useMemo(() => services.filter((s) => s.active), [services]);
+
+  const invoiceByVisitId = useMemo(() => {
+    const m = new Map<string, ReceptionInvoice>();
+    invoices.forEach((inv) => {
+      if (inv.visit_id) m.set(inv.visit_id, inv);
+    });
+    return m;
+  }, [invoices]);
+
+  const itemsByInvoiceId = useMemo(() => {
+    const m = new Map<string, ReceptionInvoiceItem[]>();
+    invoiceItems.forEach((it) => {
+      const list = m.get(it.invoice_id) || [];
+      list.push(it);
+      m.set(it.invoice_id, list);
+    });
+    return m;
+  }, [invoiceItems]);
+
+  const regSelectedItems: ReceptionSelectedServiceItem[] = useMemo(() => {
+    return activeServices
+      .filter((s) => Boolean(selectedRegServices[s.id]))
+      .map((s) => {
+        const entry = selectedRegServices[s.id];
+        return {
+          service_id: s.id,
+          service_name: s.service_name,
+          service_category: s.service_category,
+          amount: Math.max(0, Number(entry.amount) || 0),
+          quantity: Math.max(1, entry.quantity || 1),
+        };
+      });
+  }, [activeServices, selectedRegServices]);
+
+  const regOpFee = includeOpConsultation ? roundMoney(Math.max(0, Number(opFeeInput) || 0)) : 0;
+  const regServicesTotal = roundMoney(
+    regSelectedItems.reduce((sum, item) => sum + item.amount * item.quantity, 0)
+  );
+  const regTotalBill = roundMoney(regOpFee + regServicesTotal);
+
+  const regPaymentSummary = useMemo(() => {
+    const cashVal =
+      regPaymentMode === "Cash"
+        ? regCashInput === ""
+          ? regTotalBill
+          : Number(regCashInput)
+        : regPaymentMode === "Split"
+          ? Number(regCashInput) || 0
+          : 0;
+    const onlineVal =
+      regPaymentMode === "Online"
+        ? regOnlineInput === ""
+          ? regTotalBill
+          : Number(regOnlineInput)
+        : regPaymentMode === "Split"
+          ? Number(regOnlineInput) || 0
+          : 0;
+
+    return calculatePaymentBreakdown({
+      totalAmount: regTotalBill,
+      paymentMode: regPaymentMode,
+      cashAmount: cashVal,
+      onlineAmount: onlineVal,
+      transactionRef: regTxRef,
+    });
+  }, [regTotalBill, regPaymentMode, regCashInput, regOnlineInput, regTxRef]);
+
+  const nextTokenPreview = useMemo(
+    () => computeNextDailyTokenPreview(visits, visitDate),
+    [visits, visitDate]
+  );
 
   const handleRefreshUhid = async () => {
     const serverUhid = await fetchNextUhidFromServer(tenantId).catch(() => null);
     setUhid(serverUhid || formatSuggestedUhid(settings.hospital_name, patients.length + 1));
   };
 
+  const handleSelectRepeatPatient = (p: ReceptionPatient) => {
+    setRepeatPatientId(p.id);
+    setPatientName(p.patient_name);
+    setUhid(p.uhid);
+    setGender(p.gender);
+    setAge(String(p.age));
+    setAgeUnit(p.age_unit);
+    setMobileNumber(p.mobile_number || "");
+    setMobileLookupInput(p.mobile_number || "");
+    setAddress(p.address || "");
+    setOpType("Registered");
+    setMobileSearchStatus("found");
+    setLastRegInvoice(null);
+    setRegIdempKey(crypto.randomUUID());
+  };
+
+  const handleMobileSearch = () => {
+    const clean = mobileLookupInput.replace(/\D/g, "");
+    if (clean.length < 4) {
+      toast.error("Enter at least 4 digits or a 10-digit mobile number to search.");
+      return;
+    }
+    const matches = patients.filter((p) => (p.mobile_number || "").includes(clean));
+    setMobileSearchMatches(matches);
+    if (matches.length === 0) {
+      setRepeatPatientId(null);
+      setMobileSearchStatus("not_found");
+      setMobileNumber(clean.slice(0, 10));
+      setPatientName("");
+      setAge("");
+      setAddress("");
+      handleRefreshUhid();
+      toast.info("No existing patient found. Ready to register as New Patient.");
+    } else if (matches.length === 1) {
+      handleSelectRepeatPatient(matches[0]);
+      toast.success(`Patient Found: ${matches[0].patient_name} (${matches[0].uhid})`);
+    } else {
+      setMobileSearchStatus("found");
+      handleSelectRepeatPatient(matches[0]);
+      toast.info(`Found ${matches.length} patients for ${clean}. Select the patient below if needed.`);
+    }
+  };
+
   const handleClearForm = async () => {
+    setRepeatPatientId(null);
+    setMobileLookupInput("");
+    setMobileSearchMatches([]);
+    setMobileSearchStatus("idle");
     setPatientName("");
     setGender("Male");
     setAge("");
@@ -260,6 +458,15 @@ function ReceptionDeskPage() {
     setMobileNumber("");
     setOpType("Registered");
     setAddress("");
+    setIncludeOpConsultation(true);
+    setOpFeeInput("300");
+    setSelectedRegServices({});
+    setRegPaymentMode("Cash");
+    setRegCashInput("");
+    setRegOnlineInput("");
+    setRegTxRef("");
+    setLastRegInvoice(null);
+    setRegIdempKey(crypto.randomUUID());
     setClinicalNotes("");
     setBp("");
     setSpo2("");
@@ -270,56 +477,151 @@ function ReceptionDeskPage() {
     await handleRefreshUhid();
   };
 
-  const handleSaveRegistration = async (afterAction: "stay" | "new" | "print") => {
-    const validation = validateReceptionRegistrationInput({
-      patientName,
-      uhid,
-      gender,
-      age,
-      mobileNumber,
-      existingPatients: patients,
-      existingVisits: visits,
-      visitDate,
-    });
-    if (!validation.valid) {
-      toast.error(validation.error || "Please check required fields.");
+  const handleSaveQuickService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingQuickSvc(true);
+    try {
+      const created = await createReceptionService({
+        tenantId,
+        serviceName: quickSvcName,
+        description: quickSvcDesc,
+        defaultAmount: Number(quickSvcAmount) || 0,
+        allowAmountEdit: true,
+        createdBy: user?.name || "Reception",
+      });
+      setServices((prev) => [...prev, created].sort((a, b) => a.service_name.localeCompare(b.service_name)));
+      setSelectedRegServices((prev) => ({
+        ...prev,
+        [created.id]: { amount: String(created.default_amount), quantity: 1 },
+      }));
+      setQuickSvcName("");
+      setQuickSvcDesc("");
+      setQuickSvcAmount("");
+      setQuickSvcOpen(false);
+      toast.success(`Added "${created.service_name}" to services.`);
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setSavingQuickSvc(false);
+    }
+  };
+
+  const handleSaveRegistration = async (
+    afterAction: "stay" | "new" | "print_op" | "print_invoice"
+  ) => {
+    if (!repeatPatientId) {
+      const validation = validateReceptionRegistrationInput({
+        patientName,
+        uhid,
+        gender,
+        age,
+        mobileNumber,
+        existingPatients: patients,
+        existingVisits: visits,
+        visitDate,
+      });
+      if (!validation.valid) {
+        toast.error(validation.error || "Please check required fields.");
+        return;
+      }
+    }
+
+    if (!regPaymentSummary.valid) {
+      toast.error(regPaymentSummary.error || "Please verify payment amounts.");
       return;
     }
 
     const selectedDoc = activeDoctors.find((d) => d.id === selectedDoctorId) || null;
+    const currentDate = getIstDateString();
+    const currentTime = getIstTimeString();
 
     setSaving(true);
     try {
-      const { patient, visit } = await registerPatientAndVisit({
-        tenantId,
-        patientName,
-        gender,
-        age: Number(age),
-        ageUnit,
-        mobileNumber,
-        address,
-        uhid,
-        opType,
-        doctorId: selectedDoc?.id || null,
-        doctorName: selectedDoc?.doctor_name || undefined,
-        visitDate,
-        visitTime,
-        clinicalNotes,
-        bp,
-        spo2,
-        pulse,
-        nextVisitDate: nextVisitDate || undefined,
-        createdBy: user?.name || "Reception",
-      });
+      const { patient, visit, invoice, duplicatePrevented } =
+        await registerPatientAndVisitWithBilling({
+          tenantId,
+          patientId: repeatPatientId,
+          patientName,
+          gender,
+          age: Number(age) || 0,
+          ageUnit,
+          mobileNumber,
+          address,
+          uhid,
+          opType,
+          doctorId: selectedDoc?.id || null,
+          doctorName: selectedDoc?.doctor_name || undefined,
+          visitDate: currentDate,
+          visitTime: currentTime,
+          opFee: regOpFee,
+          services: regSelectedItems,
+          paymentMode: regPaymentMode,
+          cashAmount: regPaymentSummary.cashAmount,
+          onlineAmount: regPaymentSummary.onlineAmount,
+          transactionRef: regTxRef,
+          idempotencyKey: regIdempKey,
+          clinicalNotes,
+          bp,
+          spo2,
+          pulse,
+          nextVisitDate: nextVisitDate || undefined,
+          createdBy: user?.name || "Reception",
+        });
 
-      setPatients((prev) => [patient, ...prev]);
-      setVisits((prev) => [visit, ...prev]);
-      toast.success(`Registered ${patient.patient_name} (Token #${visit.token_number}, UHID: ${patient.uhid})`);
+      const syntheticItems: ReceptionInvoiceItem[] = [
+        ...(regOpFee > 0
+          ? [
+            {
+              id: `${invoice.id}-op`,
+              tenant_id: tenantId,
+              invoice_id: invoice.id,
+              item_type: "op_consultation" as const,
+              service_id: null,
+              item_name: "OP Consultation",
+              service_category: "op_consultation" as const,
+              unit_amount: regOpFee,
+              quantity: 1,
+              line_total: regOpFee,
+              created_at: invoice.created_at,
+            },
+          ]
+          : []),
+        ...regSelectedItems.map((it, idx) => ({
+          id: `${invoice.id}-svc-${idx}`,
+          tenant_id: tenantId,
+          invoice_id: invoice.id,
+          item_type: "additional_service" as const,
+          service_id: it.service_id,
+          item_name: it.service_name,
+          service_category: it.service_category,
+          unit_amount: it.amount,
+          quantity: it.quantity,
+          line_total: roundMoney(it.amount * it.quantity),
+          created_at: invoice.created_at,
+        })),
+      ];
 
-      if (afterAction === "print") {
-        triggerDirectA4Print(patient, visit);
+      if (!duplicatePrevented) {
+        setPatients((prev) => (prev.some((p) => p.id === patient.id) ? prev : [patient, ...prev]));
+        setVisits((prev) => (prev.some((v) => v.id === visit.id) ? prev : [visit, ...prev]));
+        setInvoices((prev) => (prev.some((inv) => inv.id === invoice.id) ? prev : [invoice, ...prev]));
+        setInvoiceItems((prev) => [...prev, ...syntheticItems]);
+        toast.success(
+          `Saved ${patient.patient_name} • Token #${visit.token_number} • Invoice ${invoice.invoice_number}`
+        );
+      } else {
+        toast.info(`Invoice ${invoice.invoice_number} was already saved.`);
       }
-      if (afterAction === "new" || afterAction === "print") {
+
+      setLastRegInvoice({ invoice, items: syntheticItems, patient });
+
+      if (afterAction === "print_op") {
+        triggerDirectA4Print(patient, visit);
+      } else if (afterAction === "print_invoice") {
+        triggerDirectInvoicePrint(patient, invoice, syntheticItems);
+      }
+
+      if (afterAction === "new") {
         await handleClearForm();
       }
     } catch (err: any) {
@@ -593,14 +895,15 @@ function ReceptionDeskPage() {
         </div>
       </div>
 
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 print:hidden">
+      {/* Navigation Tabs (Exact Screenshot Order & Active Blue Pill) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-1.5 flex flex-wrap items-center gap-1.5 shadow-2xs print:hidden">
         {(
           [
             ["registration", "Patient Registration", UserPlus],
             ["patients", `Patients (${patients.length})`, Users],
             ["visits", `Visits / OP (${visits.length})`, CalendarClock],
             ["doctors", `Doctors (${activeDoctors.length})`, Stethoscope],
+            ["services", "Additional Services", FlaskConical],
             ["reports", "Reports", FileBarChart2],
           ] as const
         ).map(([key, label, Icon]) => (
@@ -608,11 +911,10 @@ function ReceptionDeskPage() {
             key={key}
             type="button"
             onClick={() => setActiveTab(key)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 border transition-all cursor-pointer ${
-              activeTab === key
-                ? "bg-white text-blue-700 border-blue-300 shadow-xs"
-                : "bg-slate-100/70 text-slate-600 border-transparent hover:bg-white hover:border-slate-200"
-            }`}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${activeTab === key
+              ? "bg-[#0066FF] text-white shadow-xs"
+              : "text-slate-600 hover:bg-slate-100"
+              }`}
           >
             <Icon className="h-4 w-4" />
             <span>{label}</span>
@@ -620,357 +922,692 @@ function ReceptionDeskPage() {
         ))}
       </div>
 
-      {/* TAB 1: PATIENT REGISTRATION (No Print Preview Panel) */}
-      {activeTab === "registration" && (
-        <div className="space-y-5 print:hidden">
-          <Card className="border-slate-200 shadow-xs">
-            <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-bold text-[#0B2545] flex items-center gap-2">
-                <UserPlus className="h-4 w-4 text-blue-600" />
-                Add Patient (Reception)
-              </CardTitle>
-              <Badge variant="outline" className="text-[11px] bg-blue-50 text-blue-700 border-blue-200">
-                Next Token: #{nextTokenPreview}
-              </Badge>
-            </CardHeader>
-            <CardContent className="p-4 space-y-3 text-xs">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label className="text-xs font-semibold">Patient Name *</Label>
-                  <Input
-                    value={patientName}
-                    onChange={(e) => setPatientName(e.target.value)}
-                    placeholder="Enter patient full name"
-                    className="text-xs mt-1"
-                  />
-                </div>
-                <div>
-                  <Label className="text-xs font-semibold">UHID (Auto-Generated)</Label>
-                  <div className="flex gap-1.5 mt-1">
-                    <Input
-                      value={uhid}
-                      onChange={(e) => setUhid(e.target.value.toUpperCase())}
-                      className="text-xs font-mono font-bold"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="icon"
-                      className="h-9 w-9 shrink-0"
-                      onClick={handleRefreshUhid}
-                      title="Generate New UHID"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-                <div>
-                  <Label className="text-xs font-semibold">Mobile Number</Label>
-                  <Input
-                    value={mobileNumber}
-                    onChange={(e) => setMobileNumber(e.target.value)}
-                    placeholder="10-digit mobile"
-                    maxLength={10}
-                    className="text-xs mt-1"
-                  />
-                </div>
-              </div>
+      {/* TAB 1: PATIENT REGISTRATION (Exact 3-Column Desktop Layout + Bottom Summary Row) */}
+      {activeTab === "registration" && (() => {
+        const selectedPatientObj = repeatPatientId ? patientMap.get(repeatPatientId) || null : null;
+        const selectedPatientVisits = selectedPatientObj
+          ? visits.filter((v) => v.patient_id === selectedPatientObj.id)
+          : [];
+        const previewHistoryVisits = selectedPatientObj
+          ? selectedPatientVisits.slice(0, 4)
+          : visits.slice(0, 4);
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <Label className="text-xs font-semibold">Gender *</Label>
-                  <div className="flex items-center gap-4 mt-2">
-                    {(["Male", "Female", "Other"] as const).map((g) => (
-                      <label key={g} className="flex items-center gap-1.5 cursor-pointer font-medium">
-                        <input
-                          type="radio"
-                          name="reception-gender"
-                          checked={gender === g}
-                          onChange={() => setGender(g)}
-                        />
-                        <span>{g}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
+        return (
+          <div className="space-y-4 print:hidden">
+            {/* TOP 3-COLUMN GRID */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* LEFT COLUMN (5 cols): Patient Registration / OP Bill */}
+              <Card className="lg:col-span-5 border-slate-200 shadow-xs bg-white">
+                <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between gap-2">
+                  <CardTitle className="text-sm font-bold text-[#0B2545] flex items-center gap-2">
+                    <UserPlus className="h-4 w-4 text-blue-600" />
+                    Patient Registration / OP Bill
+                  </CardTitle>
+                  {mobileSearchStatus === "found" && selectedPatientObj ? (
+                    <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold">
+                      Patient Found (Registered)
+                    </Badge>
+                  ) : mobileSearchStatus === "not_found" ? (
+                    <Badge className="bg-blue-100 text-blue-800 border border-blue-200 text-[11px] font-bold">
+                      New Patient
+                    </Badge>
+                  ) : null}
+                </CardHeader>
 
-                <div>
-                  <Label className="text-xs font-semibold">Age *</Label>
-                  <div className="flex gap-1.5 mt-1">
-                    <Input
-                      type="number"
-                      min={0}
-                      max={150}
-                      value={age}
-                      onChange={(e) => setAge(e.target.value)}
-                      placeholder="e.g. 25"
-                      className="text-xs"
-                    />
-                    <select
-                      value={ageUnit}
-                      onChange={(e) => setAgeUnit(e.target.value as ReceptionAgeUnit)}
-                      className="px-2 border border-slate-200 rounded-md text-xs bg-white"
-                    >
-                      <option value="Years">Years</option>
-                      <option value="Months">Months</option>
-                      <option value="Days">Days</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
+                <CardContent className="p-4 space-y-3 text-xs">
+                  {/* Step 1: Mobile Number Search */}
                   <div>
-                    <Label className="text-xs font-semibold">OP Type *</Label>
-                    <select
-                      value={opType}
-                      onChange={(e) => setOpType(e.target.value as ReceptionOpType)}
-                      className="w-full h-9 px-2 border border-slate-200 rounded-md text-xs mt-1 bg-white"
-                    >
-                      <option value="Registered">Registered</option>
-                      <option value="Walk-in">Walk-in</option>
-                    </select>
-                  </div>
-                  <div>
-                    <Label className="text-xs font-semibold">Token No.</Label>
-                    <Input value={String(nextTokenPreview)} readOnly className="text-xs font-bold mt-1 bg-slate-50" />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold">Consultant / Doctor</Label>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("doctors")}
-                      className="text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      Manage Doctors
-                    </button>
-                  </div>
-                  <select
-                    value={selectedDoctorId}
-                    onChange={(e) => setSelectedDoctorId(e.target.value)}
-                    className="w-full h-9 px-2.5 border border-slate-200 rounded-md text-xs mt-1 bg-white"
-                  >
-                    <option value="">
-                      {activeDoctors.length === 0 ? "No active doctors (add in Doctors tab)" : "-- Select Doctor --"}
-                    </option>
-                    {activeDoctors.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.doctor_name}
-                        {d.specialization ? ` (${d.specialization})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <Label className="text-xs font-semibold">Registration Date &amp; Time</Label>
-                  <Input value={`${visitDate} • ${visitTime}`} readOnly className="text-xs mt-1 bg-slate-50" />
-                </div>
-
-                <div>
-                  <Label className="text-xs font-semibold">Address</Label>
-                  <Input
-                    value={address}
-                    onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Village / Town / Street address"
-                    className="text-xs mt-1"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShowVitalsFields((prev) => !prev)}
-                  className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
-                >
-                  {showVitalsFields ? "− Hide Vitals & Clinical Notes" : "+ Add Vitals / Clinical Notes (Optional)"}
-                </button>
-                {showVitalsFields && (
-                  <div className="mt-2 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <Input placeholder="BP (e.g. 120/80)" value={bp} onChange={(e) => setBp(e.target.value)} className="text-xs" />
-                      <Input placeholder="SpO2 (e.g. 98%)" value={spo2} onChange={(e) => setSpo2(e.target.value)} className="text-xs" />
-                      <Input placeholder="Pulse (e.g. 76)" value={pulse} onChange={(e) => setPulse(e.target.value)} className="text-xs" />
-                      <Input type="date" value={nextVisitDate} onChange={(e) => setNextVisitDate(e.target.value)} className="text-xs" />
+                    <Label className="text-xs font-semibold text-slate-700">Enter Mobile Number *</Label>
+                    <div className="flex gap-1.5 mt-1">
+                      <Input
+                        value={mobileLookupInput}
+                        onChange={(e) => setMobileLookupInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleMobileSearch();
+                          }
+                        }}
+                        placeholder="Enter 10-digit mobile number..."
+                        maxLength={10}
+                        className="text-xs h-9 font-mono"
+                      />
+                      <Button
+                        type="button"
+                        onClick={handleMobileSearch}
+                        className="h-9 px-3 bg-[#0066FF] hover:bg-blue-700 text-white shrink-0"
+                        title="Search Existing Patient"
+                      >
+                        <Search className="h-4 w-4" />
+                      </Button>
                     </div>
-                    <textarea
-                      rows={2}
-                      value={clinicalNotes}
-                      onChange={(e) => setClinicalNotes(e.target.value)}
-                      placeholder="Chief complaints / clinical notes..."
-                      className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md text-xs bg-white"
-                    />
                   </div>
-                )}
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
-                <Button type="button" variant="outline" size="sm" onClick={handleClearForm} disabled={saving} className="gap-1.5">
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  Clear
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleSaveRegistration("new")}
-                  disabled={saving}
-                  className="gap-1.5 border-blue-200 text-blue-700 bg-blue-50/60 hover:bg-blue-100"
-                >
-                  <PlusCircle className="h-3.5 w-3.5" />
-                  Save &amp; New
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => handleSaveRegistration("stay")}
-                  disabled={saving}
-                  className="gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  {saving ? "Saving..." : "Save Patient"}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => handleSaveRegistration("print")}
-                  disabled={saving}
-                  className="gap-1.5 bg-[#00A86B] hover:bg-[#00945E] text-white"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print OP Form
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Recent Patients (Today) */}
-          <Card className="border-slate-200 shadow-xs">
-            <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <CardTitle className="text-sm font-bold text-[#0B2545]">
-                Recent Patients ({filteredRecentVisits.length})
-              </CardTitle>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="date"
-                  value={recentDateFilter}
-                  onChange={(e) => {
-                    setRecentDateFilter(e.target.value);
-                    setRecentPage(1);
-                  }}
-                  className="text-xs px-2 py-1 border border-slate-200 rounded-md"
-                />
-                <Input
-                  placeholder="Filter table..."
-                  value={recentSearch}
-                  onChange={(e) => {
-                    setRecentSearch(e.target.value);
-                    setRecentPage(1);
-                  }}
-                  className="text-xs h-8 w-44"
-                />
-              </div>
-            </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              {loading ? (
-                <div className="p-6 text-center text-xs text-slate-400">Loading patients...</div>
-              ) : paginatedRecent.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-400">
-                  No patients registered for {recentDateFilter}.
-                </div>
-              ) : (
-                <>
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                      <tr>
-                        <th className="p-2.5">Token</th>
-                        <th className="p-2.5">UHID</th>
-                        <th className="p-2.5">Patient Name</th>
-                        <th className="p-2.5">Age / Gender</th>
-                        <th className="p-2.5">Doctor</th>
-                        <th className="p-2.5">Time</th>
-                        <th className="p-2.5 text-right">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {paginatedRecent.map((v) => {
-                        const p = patientMap.get(v.patient_id);
-                        if (!p) return null;
-                        return (
-                          <tr key={v.id} className="hover:bg-slate-50/70">
-                            <td className="p-2.5 font-extrabold text-blue-700">#{v.token_number}</td>
-                            <td className="p-2.5 font-mono text-[11px]">{p.uhid}</td>
-                            <td className="p-2.5 font-bold text-slate-900">{p.patient_name}</td>
-                            <td className="p-2.5">
-                              {p.age} {p.age_unit?.[0] || "Y"} / {p.gender}
-                            </td>
-                            <td className="p-2.5 text-slate-600">{v.doctor_name || "—"}</td>
-                            <td className="p-2.5 text-slate-500">{v.visit_time}</td>
-                            <td className="p-2.5 text-right">
-                              <div className="inline-flex gap-1">
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  onClick={() => triggerDirectA4Print(p, v)}
-                                  title="Print OP Form"
-                                >
-                                  <Printer className="h-3.5 w-3.5 text-[#00A86B]" />
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-7 w-7"
-                                  onClick={() => setHistoryPatient(p)}
-                                  title="View Patient History"
-                                >
-                                  <Eye className="h-3.5 w-3.5 text-blue-600" />
-                                </Button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-
-                  {recentTotalPages > 1 && (
-                    <div className="p-2.5 border-t border-slate-100 flex items-center justify-between text-xs">
-                      <span className="text-slate-500">
-                        Page {recentPage} of {recentTotalPages}
-                      </span>
-                      <div className="flex gap-1">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2"
-                          disabled={recentPage <= 1}
-                          onClick={() => setRecentPage((p) => p - 1)}
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 px-2"
-                          disabled={recentPage >= recentTotalPages}
-                          onClick={() => setRecentPage((p) => p + 1)}
-                        >
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
+                  {/* Multi-patient selector if multiple share same mobile */}
+                  {mobileSearchMatches.length > 1 && (
+                    <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 space-y-1">
+                      <div className="text-[11px] font-bold text-amber-900">
+                        Multiple patients found for this mobile ({mobileSearchMatches.length}):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {mobileSearchMatches.map((mp) => (
+                          <button
+                            key={mp.id}
+                            type="button"
+                            onClick={() => handleSelectRepeatPatient(mp)}
+                            className={`px-2 py-1 rounded text-[11px] font-semibold border cursor-pointer ${repeatPatientId === mp.id
+                              ? "bg-blue-600 text-white border-blue-600"
+                              : "bg-white text-slate-700 border-amber-300"
+                              }`}
+                          >
+                            {mp.patient_name} ({mp.uhid})
+                          </button>
+                        ))}
                       </div>
                     </div>
                   )}
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+
+                  {/* Found Patient Summary Banner OR Fixed UHID + Token Header */}
+                  {selectedPatientObj ? (
+                    <div className="p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#0B2545] text-sm truncate">
+                          {selectedPatientObj.patient_name}
+                        </div>
+                        <div className="text-[11px] text-slate-600 flex flex-wrap gap-x-3">
+                          <span>UHID: <strong className="font-mono">{selectedPatientObj.uhid}</strong></span>
+                          <span>Age: <strong>{selectedPatientObj.age} {selectedPatientObj.age_unit}</strong></span>
+                          <span>Gender: <strong>{selectedPatientObj.gender}</strong></span>
+                          <span>Total Visits: <strong>{selectedPatientVisits.length}</strong></span>
+                          {selectedPatientVisits[0] && (
+                            <span>Last Visit: <strong>{selectedPatientVisits[0].visit_date}</strong></span>
+                          )}
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px] bg-white border-blue-300 text-blue-700 shrink-0"
+                        onClick={() => setHistoryPatient(selectedPatientObj)}
+                      >
+                        View History
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2.5 p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200">
+                      <div className="flex items-center justify-between gap-1">
+                        <div>
+                          <div className="text-[10px] font-semibold text-indigo-700">UHID (Auto-Generated)</div>
+                          <div className="font-mono text-xs font-extrabold text-[#0B2545]">{uhid || "AUTO"}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleRefreshUhid}
+                          title="Generate New UHID"
+                          className="text-indigo-700 hover:text-indigo-900 cursor-pointer p-1"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <div className="border-l border-indigo-200 pl-2.5">
+                        <div className="text-[10px] font-semibold text-indigo-700">Token No.</div>
+                        <div className="font-mono text-sm font-extrabold text-[#0B2545]">{nextTokenPreview}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Form Fields */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <Label className="text-xs font-semibold">Patient Name *</Label>
+                      <Input
+                        value={patientName}
+                        onChange={(e) => setPatientName(e.target.value)}
+                        readOnly={Boolean(repeatPatientId)}
+                        placeholder="Enter patient full name"
+                        className={`text-xs h-9 mt-1 ${repeatPatientId ? "bg-slate-50" : ""}`}
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs font-semibold">Mobile Number *</Label>
+                      <Input
+                        value={mobileNumber}
+                        onChange={(e) => setMobileNumber(e.target.value)}
+                        readOnly={Boolean(repeatPatientId)}
+                        placeholder="10-digit mobile"
+                        maxLength={10}
+                        className={`text-xs h-9 mt-1 ${repeatPatientId ? "bg-slate-50" : ""}`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="sm:col-span-6">
+                      <Label className="text-xs font-semibold">Gender *</Label>
+                      <div className="flex items-center gap-3 mt-2.5">
+                        {(["Male", "Female", "Other"] as const).map((g) => (
+                          <label key={g} className="flex items-center gap-1 cursor-pointer font-medium text-xs">
+                            <input
+                              type="radio"
+                              name="reception-gender"
+                              checked={gender === g}
+                              disabled={Boolean(repeatPatientId)}
+                              onChange={() => setGender(g)}
+                            />
+                            <span>{g}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="sm:col-span-6">
+                      <Label className="text-xs font-semibold">Age *</Label>
+                      <div className="flex gap-1.5 mt-1">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={150}
+                          value={age}
+                          readOnly={Boolean(repeatPatientId)}
+                          onChange={(e) => setAge(e.target.value)}
+                          placeholder="Age"
+                          className={`text-xs h-9 min-w-[72px] flex-1 ${repeatPatientId ? "bg-slate-50" : ""}`}
+                        />
+                        <select
+                          value={ageUnit}
+                          disabled={Boolean(repeatPatientId)}
+                          onChange={(e) => setAgeUnit(e.target.value as ReceptionAgeUnit)}
+                          className="w-24 shrink-0 px-2 h-9 border border-slate-200 rounded-md text-xs bg-white"
+                        >
+                          <option value="Years">Years</option>
+                          <option value="Months">Months</option>
+                          <option value="Days">Days</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <Label className="text-xs font-semibold">OP Type *</Label>
+                      <select
+                        value={opType}
+                        onChange={(e) => setOpType(e.target.value as ReceptionOpType)}
+                        className="w-full h-9 px-2 border border-slate-200 rounded-md text-xs mt-1 bg-white"
+                      >
+                        <option value="Registered">Registered</option>
+                        <option value="Walk-in">Walk-in</option>
+                      </select>
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <Label className="text-xs font-semibold">Consultant / Doctor</Label>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("doctors")}
+                          className="text-[10px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                        >
+                          Manage
+                        </button>
+                      </div>
+                      <select
+                        value={selectedDoctorId}
+                        onChange={(e) => setSelectedDoctorId(e.target.value)}
+                        className="w-full h-9 px-2 border border-slate-200 rounded-md text-xs mt-1 bg-white"
+                      >
+                        <option value="">
+                          {activeDoctors.length === 0 ? "No active doctors" : "-- Select Doctor --"}
+                        </option>
+                        {activeDoctors.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.doctor_name}
+                            {d.specialization ? ` (${d.specialization})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <Label className="text-xs font-semibold">Address</Label>
+                    <Input
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                      placeholder="Village / Town / Street address"
+                      className="text-xs h-9 mt-1"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between">
+                      <div>
+                        <div className="text-[10px] text-slate-500 font-semibold">Token No.</div>
+                        <div className="text-base font-extrabold text-[#0B2545]">#{nextTokenPreview}</div>
+                      </div>
+                      <span className="text-[10px] text-slate-400">{visitDate}</span>
+                    </div>
+                    <div>
+                      <Label className="text-xs font-semibold">OP Fees (₹) *</Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={opFeeInput}
+                        onChange={(e) => {
+                          setOpFeeInput(e.target.value);
+                          setIncludeOpConsultation(true);
+                          setLastRegInvoice(null);
+                        }}
+                        placeholder="300.00"
+                        className="text-xs h-9 mt-1 font-bold"
+                      />
+                    </div>
+                    <div>
+                      <Label className="text-xs font-semibold">Clinical Notes (Optional)</Label>
+                      <Input
+                        value={clinicalNotes}
+                        onChange={(e) => setClinicalNotes(e.target.value)}
+                        placeholder="Enter notes, if any..."
+                        className="text-xs h-9 mt-1"
+                      />
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
+              {/* MIDDLE COLUMN (4 cols): Services / Tests + Payment Details */}
+              <div className="lg:col-span-4 space-y-4">
+                <Card className="border-slate-200 shadow-xs bg-white">
+                  <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-row items-center justify-between gap-2">
+                    <CardTitle className="text-sm font-bold text-[#0B2545] flex items-center gap-2">
+                      <FlaskConical className="h-4 w-4 text-blue-600" />
+                      Services / Tests
+                    </CardTitle>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-[11px] gap-1 border-blue-200 text-blue-700 bg-blue-50/70 hover:bg-blue-100"
+                      onClick={() => setQuickSvcOpen(true)}
+                    >
+                      <PlusCircle className="h-3 w-3" />
+                      Add Service
+                    </Button>
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 text-xs">
+                      <div className="px-3 py-2 bg-slate-50 font-semibold text-slate-600 flex items-center justify-between">
+                        <span>Service / Test</span>
+                        <span>Amount (₹)</span>
+                      </div>
+
+                      {/* OP Consultation row synced with OP Fees */}
+                      <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-blue-50/30">
+                        <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={includeOpConsultation}
+                            onChange={(e) => {
+                              setIncludeOpConsultation(e.target.checked);
+                              setLastRegInvoice(null);
+                            }}
+                          />
+                          <span>OP Consultation (OP Fees)</span>
+                        </label>
+                        <Input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          value={includeOpConsultation ? opFeeInput : "0"}
+                          disabled={!includeOpConsultation}
+                          onChange={(e) => {
+                            setOpFeeInput(e.target.value);
+                            setLastRegInvoice(null);
+                          }}
+                          className="w-24 h-7 text-right text-xs font-bold"
+                        />
+                      </div>
+
+                      {/* Dynamic Active Services from Supabase */}
+                      {activeServices.map((svc) => {
+                        const entry = selectedRegServices[svc.id];
+                        const checked = Boolean(entry);
+                        return (
+                          <div
+                            key={svc.id}
+                            className={`px-3 py-2 flex items-center justify-between gap-2 ${checked ? "bg-blue-50/40" : "hover:bg-slate-50/70"
+                              }`}
+                          >
+                            <label className="flex items-center gap-2 font-medium text-slate-800 cursor-pointer min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  setLastRegInvoice(null);
+                                  setSelectedRegServices((prev) => {
+                                    const next = { ...prev };
+                                    if (next[svc.id]) delete next[svc.id];
+                                    else next[svc.id] = { amount: String(svc.default_amount), quantity: 1 };
+                                    return next;
+                                  });
+                                }}
+                              />
+                              <span className="truncate">{svc.service_name}</span>
+                            </label>
+                            <Input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={checked ? entry.amount : String(Number(svc.default_amount).toFixed(2))}
+                              disabled={!checked || !svc.allow_amount_edit}
+                              onChange={(e) =>
+                                setSelectedRegServices((prev) => ({
+                                  ...prev,
+                                  [svc.id]: { ...prev[svc.id], amount: e.target.value },
+                                }))
+                              }
+                              className="w-24 h-7 text-right text-xs font-bold"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Payment Details Card */}
+                <Card className="border-slate-200 shadow-xs bg-white">
+                  <CardHeader className="py-3 px-4 border-b border-slate-100">
+                    <CardTitle className="text-sm font-bold text-[#0B2545] flex items-center gap-2">
+                      <IndianRupee className="h-4 w-4 text-blue-600" />
+                      Payment Details
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-4 space-y-3 text-xs">
+                    <div>
+                      <Label className="text-xs font-semibold">Payment Mode *</Label>
+                      <div className="flex items-center gap-4 mt-1.5">
+                        {(["Cash", "Online", "Split"] as const).map((mode) => (
+                          <label key={mode} className="flex items-center gap-1.5 cursor-pointer font-semibold">
+                            <input
+                              type="radio"
+                              name="reg-payment-mode"
+                              checked={regPaymentMode === mode}
+                              onChange={() => {
+                                setRegPaymentMode(mode);
+                                setRegCashInput("");
+                                setRegOnlineInput("");
+                              }}
+                            />
+                            <span>{mode}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                      {(regPaymentMode === "Cash" || regPaymentMode === "Split") && (
+                        <div>
+                          <Label className="text-[11px] font-semibold">
+                            {regPaymentMode === "Split" ? "Cash Amount (₹)" : "Amount Received (₹) *"}
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={regCashInput}
+                            placeholder={regPaymentMode === "Cash" ? String(regTotalBill) : "0"}
+                            onChange={(e) => setRegCashInput(e.target.value)}
+                            className="h-9 text-xs mt-1 font-bold"
+                          />
+                        </div>
+                      )}
+
+                      {(regPaymentMode === "Online" || regPaymentMode === "Split") && (
+                        <div>
+                          <Label className="text-[11px] font-semibold">
+                            {regPaymentMode === "Split" ? "Online Amount (₹)" : "Amount Received (₹) *"}
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={regOnlineInput}
+                            placeholder={regPaymentMode === "Online" ? String(regTotalBill) : "0"}
+                            onChange={(e) => setRegOnlineInput(e.target.value)}
+                            className="h-9 text-xs mt-1 font-bold"
+                          />
+                        </div>
+                      )}
+
+                      {regPaymentMode !== "Split" && (
+                        <div>
+                          <Label className="text-[11px] font-semibold">Payment Status</Label>
+                          <div
+                            className={`h-9 mt-1 px-3 rounded-md border flex items-center font-bold ${regPaymentSummary.paymentStatus === "Paid"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : regPaymentSummary.paymentStatus === "Partially Paid"
+                                ? "bg-amber-50 text-amber-700 border-amber-200"
+                                : "bg-rose-50 text-rose-700 border-rose-200"
+                              }`}
+                          >
+                            {regPaymentSummary.paymentStatus}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {(regPaymentMode === "Online" || regPaymentMode === "Split") && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                        <div>
+                          <Label className="text-[11px] font-semibold">Transaction Ref No. (Optional)</Label>
+                          <Input
+                            value={regTxRef}
+                            onChange={(e) => setRegTxRef(e.target.value)}
+                            placeholder="UPI / Txn Reference"
+                            className="h-8 text-xs mt-1"
+                          />
+                        </div>
+                        {regPaymentMode === "Split" && (
+                          <div
+                            className={`h-8 px-3 rounded-md border flex items-center font-bold ${regPaymentSummary.paymentStatus === "Paid"
+                              ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                              : regPaymentSummary.paymentStatus === "Partially Paid"
+                                ? "bg-amber-50 text-amber-700 border-amber-200"
+                                : "bg-rose-50 text-rose-700 border-rose-200"
+                              }`}
+                          >
+                            Status: {regPaymentSummary.paymentStatus}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!regPaymentSummary.valid && regPaymentSummary.error && (
+                      <div className="text-rose-600 font-semibold text-[11px]">{regPaymentSummary.error}</div>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* RIGHT COLUMN (3 cols): Bill Summary + Patient Visit History */}
+              <div className="lg:col-span-3 space-y-4">
+                <Card className="border-slate-200 shadow-xs bg-white">
+                  <CardHeader className="py-3 px-4 border-b border-slate-100">
+                    <CardTitle className="text-sm font-bold text-[#0B2545] flex items-center gap-2">
+                      <Receipt className="h-4 w-4 text-blue-600" />
+                      Bill Summary
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="p-4 space-y-2 text-xs">
+                    {regOpFee > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">OP Consultation</span>
+                        <span className="font-semibold">₹{regOpFee.toFixed(2)}</span>
+                      </div>
+                    )}
+                    {regSelectedItems.map((it) => (
+                      <div key={it.service_id} className="flex justify-between">
+                        <span className="text-slate-600 truncate pr-2">{it.service_name}</span>
+                        <span className="font-semibold">₹{(it.amount * it.quantity).toFixed(2)}</span>
+                      </div>
+                    ))}
+                    {regOpFee === 0 && regSelectedItems.length === 0 && (
+                      <div className="text-slate-400 text-[11px]">No billable items selected.</div>
+                    )}
+
+                    <div className="p-2 rounded-md bg-blue-50 border border-blue-200 flex justify-between items-center font-extrabold text-[#0B2545]">
+                      <span>Total Amount</span>
+                      <span className="text-sm text-blue-700">₹{regTotalBill.toFixed(2)}</span>
+                    </div>
+
+                    <div className="flex justify-between text-slate-600">
+                      <span>Payment Mode</span>
+                      <strong className="text-slate-900">{regPaymentMode}</strong>
+                    </div>
+                    {regPaymentSummary.cashAmount > 0 && (
+                      <div className="flex justify-between text-slate-600">
+                        <span>Cash Received</span>
+                        <strong>₹{regPaymentSummary.cashAmount.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    {regPaymentSummary.onlineAmount > 0 && (
+                      <div className="flex justify-between text-slate-600">
+                        <span>Online Received</span>
+                        <strong>₹{regPaymentSummary.onlineAmount.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    <div className="flex justify-between text-slate-600">
+                      <span>Amount Received</span>
+                      <strong className="text-emerald-700">₹{regPaymentSummary.paidAmount.toFixed(2)}</strong>
+                    </div>
+                    <div className="flex justify-between pt-1 border-t border-slate-100">
+                      <span className="text-slate-600">Balance Amount</span>
+                      <strong className={regPaymentSummary.balanceAmount > 0 ? "text-rose-600" : "text-emerald-700"}>
+                        ₹{regPaymentSummary.balanceAmount.toFixed(2)}
+                      </strong>
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Compact Patient Visit History Card */}
+                <Card className="border-slate-200 shadow-xs bg-white">
+                  <CardHeader className="py-2.5 px-4 border-b border-slate-100 flex flex-row items-center justify-between">
+                    <CardTitle className="text-xs font-bold text-[#0B2545]">Patient Visit History</CardTitle>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedPatientObj) setHistoryPatient(selectedPatientObj);
+                        else setActiveTab("patients");
+                      }}
+                      className="text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      View All →
+                    </button>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    {previewHistoryVisits.length === 0 ? (
+                      <div className="p-4 text-center text-[11px] text-slate-400">No visits recorded yet.</div>
+                    ) : (
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                          <tr>
+                            <th className="p-2">Date</th>
+                            <th className="p-2">Token</th>
+                            <th className="p-2">Services</th>
+                            <th className="p-2 text-right">Amount</th>
+                            <th className="p-2"></th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {previewHistoryVisits.map((v) => {
+                            const p = patientMap.get(v.patient_id);
+                            const inv = invoiceByVisitId.get(v.id);
+                            const invItems = inv ? itemsByInvoiceId.get(inv.id) || [] : [];
+                            const svcLabel = invItems.length
+                              ? invItems.map((it) => (it.item_type === "op_consultation" ? "OP" : it.item_name)).join(" + ")
+                              : "OP";
+                            const amt = inv ? Number(inv.total_amount) : Number(v.op_fee || 0);
+                            return (
+                              <tr key={v.id} className="hover:bg-slate-50">
+                                <td className="p-2 whitespace-nowrap">{v.visit_date}</td>
+                                <td className="p-2 font-bold text-blue-700">{v.token_number}</td>
+                                <td className="p-2 truncate max-w-[90px]">{svcLabel}</td>
+                                <td className="p-2 text-right font-semibold">₹{amt.toFixed(0)}</td>
+                                <td className="p-2 text-right">
+                                  {p && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setHistoryPatient(p)}
+                                      className="text-blue-600 hover:text-blue-800 cursor-pointer"
+                                      title="View Visit / Invoice"
+                                    >
+                                      <Eye className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+
+            {/* LEFT-ALIGNED ACTION BUTTONS BAR (Clear, Save, Save & Print) */}
+            <div className="flex flex-wrap items-center justify-start gap-2.5 pt-1">
+              <Button type="button" variant="outline" size="sm" onClick={handleClearForm} disabled={saving} className="h-9 px-4 gap-1.5 bg-white">
+                <RotateCcw className="h-3.5 w-3.5" />
+                Clear
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => handleSaveRegistration("stay")}
+                disabled={saving}
+                className="h-9 px-5 gap-1.5 bg-blue-600 hover:bg-blue-700 text-white"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {saving ? "Saving..." : "Save"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => handleSaveRegistration("print_op")}
+                disabled={saving}
+                className="h-9 px-5 gap-1.5 bg-[#00A86B] hover:bg-[#00945E] text-white"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Save &amp; Print
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* TAB 1B: ADDITIONAL SERVICES & BILLING */}
+      {activeTab === "services" && (
+        <AdditionalServicesTab
+          tenantId={tenantId}
+          userName={user?.name || "Reception"}
+          patients={patients}
+          services={services}
+          onServicesChanged={setServices}
+          onInvoiceCreated={(invoice, items, patient, shouldPrint) => {
+            setInvoices((prev) => (prev.some((i) => i.id === invoice.id) ? prev : [invoice, ...prev]));
+            setInvoiceItems((prev) => [...prev, ...items]);
+            if (shouldPrint) {
+              triggerDirectInvoicePrint(patient, invoice, items);
+            }
+          }}
+          onPrintExistingInvoice={(invoice, patient) => {
+            const items = itemsByInvoiceId.get(invoice.id) || [];
+            triggerDirectInvoicePrint(patient, invoice, items);
+          }}
+        />
       )}
 
       {/* TAB 2: PATIENTS DIRECTORY */}
@@ -1037,78 +1674,26 @@ function ReceptionDeskPage() {
 
       {/* TAB 3: VISITS / OP */}
       {activeTab === "visits" && (
-        <Card className="border-slate-200 shadow-xs print:hidden">
-          <CardHeader className="py-3 px-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-sm font-bold text-[#0B2545]">
-              OP Visit Records ({filteredVisitsTab.length})
-            </CardTitle>
-            <div className="flex items-center gap-2">
-              <input
-                type="date"
-                value={visitsDateFilter}
-                onChange={(e) => setVisitsDateFilter(e.target.value)}
-                className="text-xs px-2 py-1 border border-slate-200 rounded-md"
-              />
-              {visitsDateFilter && (
-                <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setVisitsDateFilter("")}>
-                  Show All Dates
-                </Button>
-              )}
-            </div>
-          </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            {filteredVisitsTab.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-400">No OP visits found for this filter.</div>
-            ) : (
-              <table className="w-full text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
-                  <tr>
-                    <th className="p-3">Date &amp; Time</th>
-                    <th className="p-3">Token</th>
-                    <th className="p-3">Patient &amp; UHID</th>
-                    <th className="p-3">OP Type</th>
-                    <th className="p-3">Consultant</th>
-                    <th className="p-3">Notes</th>
-                    <th className="p-3 text-right">Print</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredVisitsTab.map((v) => {
-                    const p = patientMap.get(v.patient_id);
-                    return (
-                      <tr key={v.id} className="hover:bg-slate-50/70">
-                        <td className="p-3">
-                          {v.visit_date} • {v.visit_time}
-                        </td>
-                        <td className="p-3 font-extrabold text-blue-700">#{v.token_number}</td>
-                        <td className="p-3">
-                          <div className="font-bold text-slate-900">{p?.patient_name || "—"}</div>
-                          <div className="font-mono text-[10px] text-slate-500">{p?.uhid || ""}</div>
-                        </td>
-                        <td className="p-3">{v.op_type}</td>
-                        <td className="p-3">{v.doctor_name || "—"}</td>
-                        <td className="p-3 text-slate-600 max-w-xs truncate">{v.clinical_notes || "—"}</td>
-                        <td className="p-3 text-right">
-                          {p && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-xs gap-1"
-                              onClick={() => triggerDirectA4Print(p, v)}
-                            >
-                              <Printer className="h-3.5 w-3.5 text-[#00A86B]" />
-                              Print OP
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
-          </CardContent>
-        </Card>
+        <div className="print:hidden">
+          <ReceptionVisitsSummaryCard
+            patients={patients}
+            visits={visits}
+            invoices={invoices}
+            invoiceItems={invoiceItems}
+            globalSearch={globalSearch}
+            onViewVisitDetails={(p, _v, inv) => {
+              if (inv) {
+                setViewingInvoice({
+                  patient: p,
+                  invoice: inv,
+                  items: itemsByInvoiceId.get(inv.id) || [],
+                });
+              } else {
+                setHistoryPatient(p);
+              }
+            }}
+          />
+        </div>
       )}
 
       {/* TAB 4: DOCTORS MANAGEMENT */}
@@ -1209,33 +1794,13 @@ function ReceptionDeskPage() {
 
       {/* TAB 5: REPORTS */}
       {activeTab === "reports" && (
-        <div className="space-y-4 print:hidden">
-          <Card className="border-slate-200 shadow-xs">
-            <CardContent className="p-4 flex flex-wrap items-end justify-between gap-3 text-xs">
-              <div className="flex flex-wrap items-end gap-3">
-                <div>
-                  <Label className="text-xs font-semibold">From Date</Label>
-                  <Input type="date" value={reportFrom} onChange={(e) => setReportFrom(e.target.value)} className="text-xs mt-1" />
-                </div>
-                <div>
-                  <Label className="text-xs font-semibold">To Date</Label>
-                  <Input type="date" value={reportTo} onChange={(e) => setReportTo(e.target.value)} className="text-xs mt-1" />
-                </div>
-              </div>
-              <Button size="sm" variant="outline" className="gap-1.5 text-xs" onClick={handleExportReportCsv}>
-                <Download className="h-3.5 w-3.5" />
-                Export CSV / Excel
-              </Button>
-            </CardContent>
-          </Card>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <Card className="border-slate-200"><CardContent className="p-3.5"><div className="text-xs text-slate-500">Total OP Visits</div><div className="text-2xl font-extrabold text-[#0B2545]">{reportVisits.length}</div></CardContent></Card>
-            <Card className="border-slate-200"><CardContent className="p-3.5"><div className="text-xs text-slate-500">Registered OP</div><div className="text-2xl font-extrabold text-blue-700">{reportVisits.filter((v) => v.op_type === "Registered").length}</div></CardContent></Card>
-            <Card className="border-slate-200"><CardContent className="p-3.5"><div className="text-xs text-slate-500">Walk-in OP</div><div className="text-2xl font-extrabold text-emerald-700">{reportVisits.filter((v) => v.op_type === "Walk-in").length}</div></CardContent></Card>
-            <Card className="border-slate-200"><CardContent className="p-3.5"><div className="text-xs text-slate-500">Unique Patients</div><div className="text-2xl font-extrabold text-slate-900">{new Set(reportVisits.map((v) => v.patient_id)).size}</div></CardContent></Card>
-          </div>
-        </div>
+        <ReceptionReportsTab
+          hospitalName={settings.hospital_name || tenant?.name || "RSP MediBill Clinic"}
+          patients={patients}
+          visits={visits}
+          invoices={invoices}
+          invoiceItems={invoiceItems}
+        />
       )}
 
       {/* Hospital Settings Modal */}
@@ -1327,92 +1892,229 @@ function ReceptionDeskPage() {
 
       {/* Patient History & Follow-up OP Visit Dialog */}
       <Dialog open={Boolean(historyPatient)} onOpenChange={(open) => !open && setHistoryPatient(null)}>
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto print:hidden">
+        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-y-auto print:hidden">
           <DialogHeader>
-            <DialogTitle className="text-base font-bold text-[#0B2545]">
-              {historyPatient?.patient_name} ({historyPatient?.uhid})
+            <DialogTitle className="text-base font-bold text-[#0B2545] flex items-center justify-between gap-2">
+              <span>{historyPatient?.patient_name} ({historyPatient?.uhid})</span>
+              {historyPatient && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="bg-[#00A86B] hover:bg-[#00945E] text-white text-xs h-7"
+                  onClick={() => {
+                    handleSelectRepeatPatient(historyPatient);
+                    setHistoryPatient(null);
+                    setActiveTab("registration");
+                  }}
+                >
+                  New OP Visit &amp; Billing
+                </Button>
+              )}
             </DialogTitle>
           </DialogHeader>
 
-          {historyPatient && (
-            <div className="space-y-4 text-xs">
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                <div><span className="text-slate-400 block text-[10px]">Gender / Age</span><strong>{historyPatient.gender}, {historyPatient.age} {historyPatient.age_unit}</strong></div>
-                <div><span className="text-slate-400 block text-[10px]">Mobile</span><strong>{historyPatient.mobile_number || "—"}</strong></div>
-                <div className="col-span-2"><span className="text-slate-400 block text-[10px]">Address</span><strong>{historyPatient.address || "—"}</strong></div>
-              </div>
+          {historyPatient && (() => {
+            const pVisits = visits.filter((v) => v.patient_id === historyPatient.id);
+            const firstRegDate = historyPatient.created_at
+              ? new Date(historyPatient.created_at).toLocaleDateString("en-IN")
+              : "—";
+            const lastVisitDate = pVisits.length > 0 ? pVisits[0].visit_date : "—";
+            const pStandaloneInvoices = invoices.filter(
+              (inv) => inv.patient_id === historyPatient.id && !inv.visit_id
+            );
 
-              <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/40 space-y-2.5">
-                <div className="font-bold text-blue-900">New Follow-Up OP Visit</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <select
-                    value={followUpDoctorId}
-                    onChange={(e) => setFollowUpDoctorId(e.target.value)}
-                    className="px-2.5 h-9 border border-slate-200 rounded-md text-xs bg-white"
-                  >
-                    <option value="">-- Select Doctor --</option>
-                    {activeDoctors.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.doctor_name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={followUpOpType}
-                    onChange={(e) => setFollowUpOpType(e.target.value as ReceptionOpType)}
-                    className="px-2.5 h-9 border border-slate-200 rounded-md text-xs bg-white"
-                  >
-                    <option value="Registered">Registered</option>
-                    <option value="Walk-in">Walk-in</option>
-                  </select>
+            return (
+              <div className="space-y-4 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div><span className="text-slate-400 block text-[10px]">Gender / Age</span><strong>{historyPatient.gender}, {historyPatient.age} {historyPatient.age_unit}</strong></div>
+                  <div><span className="text-slate-400 block text-[10px]">Mobile</span><strong>{historyPatient.mobile_number || "—"}</strong></div>
+                  <div><span className="text-slate-400 block text-[10px]">First Registration</span><strong>{firstRegDate}</strong></div>
+                  <div><span className="text-slate-400 block text-[10px]">Total OP Visits / Last Visit</span><strong>{pVisits.length} • {lastVisitDate}</strong></div>
+                  <div className="col-span-2 sm:col-span-4"><span className="text-slate-400 block text-[10px]">Address</span><strong>{historyPatient.address || "—"}</strong></div>
                 </div>
-                <Input
-                  value={followUpNotes}
-                  onChange={(e) => setFollowUpNotes(e.target.value)}
-                  placeholder="Visit notes (optional)"
-                  className="text-xs bg-white"
-                />
-                <Button
-                  size="sm"
-                  className="bg-blue-600 hover:bg-blue-700 text-white text-xs"
-                  onClick={handleCreateFollowUp}
-                  disabled={savingFollowUp}
-                >
-                  {savingFollowUp ? "Creating Visit..." : "Generate Token & Save OP Visit"}
-                </Button>
-              </div>
 
-              <div className="space-y-2">
-                <div className="font-bold text-slate-700">Previous OP Visits</div>
-                {visits
-                  .filter((v) => v.patient_id === historyPatient.id)
-                  .map((v) => (
-                    <div
-                      key={v.id}
-                      className="p-2.5 rounded-lg border border-slate-200 flex items-center justify-between gap-2"
+                <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/40 space-y-2.5">
+                  <div className="font-bold text-blue-900">Quick Follow-Up OP Visit (Generates New Daily Token)</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select
+                      value={followUpDoctorId}
+                      onChange={(e) => setFollowUpDoctorId(e.target.value)}
+                      className="px-2.5 h-9 border border-slate-200 rounded-md text-xs bg-white"
                     >
-                      <div>
-                        <div className="font-bold text-slate-900">
-                          Token #{v.token_number} • {v.visit_date} ({v.visit_time})
-                        </div>
-                        <div className="text-slate-500">
-                          {v.op_type} • {v.doctor_name || "No Doctor"} {v.clinical_notes ? `• ${v.clinical_notes}` : ""}
-                        </div>
-                      </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 text-xs gap-1"
-                        onClick={() => triggerDirectA4Print(historyPatient, v)}
-                      >
-                        <Printer className="h-3.5 w-3.5 text-[#00A86B]" />
-                        Print
-                      </Button>
+                      <option value="">-- Select Doctor --</option>
+                      {activeDoctors.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.doctor_name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={followUpOpType}
+                      onChange={(e) => setFollowUpOpType(e.target.value as ReceptionOpType)}
+                      className="px-2.5 h-9 border border-slate-200 rounded-md text-xs bg-white"
+                    >
+                      <option value="Registered">Registered</option>
+                      <option value="Walk-in">Walk-in</option>
+                    </select>
+                  </div>
+                  <Input
+                    value={followUpNotes}
+                    onChange={(e) => setFollowUpNotes(e.target.value)}
+                    placeholder="Visit notes (optional)"
+                    className="text-xs bg-white"
+                  />
+                  <Button
+                    size="sm"
+                    className="bg-blue-600 hover:bg-blue-700 text-white text-xs"
+                    onClick={handleCreateFollowUp}
+                    disabled={savingFollowUp}
+                  >
+                    {savingFollowUp ? "Creating Visit..." : "Generate Token & Save OP Visit"}
+                  </Button>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="font-bold text-slate-700">Patient Visit History</div>
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-slate-500">
+                        <tr>
+                          <th className="p-2">Date</th>
+                          <th className="p-2">Token</th>
+                          <th className="p-2">Doctor</th>
+                          <th className="p-2 text-right">OP Fees</th>
+                          <th className="p-2">Services</th>
+                          <th className="p-2 text-right">Total Bill</th>
+                          <th className="p-2">Payment</th>
+                          <th className="p-2 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {pVisits.map((v) => {
+                          const inv = invoiceByVisitId.get(v.id);
+                          const invItems = inv ? itemsByInvoiceId.get(inv.id) || [] : [];
+                          const svcNames = invItems
+                            .filter((it) => it.item_type === "additional_service")
+                            .map((it) => it.item_name)
+                            .join(" + ");
+                          const opFeeVal = inv ? Number(inv.op_fee) : Number(v.op_fee || 0);
+                          const totalBillVal = inv ? Number(inv.total_amount) : opFeeVal;
+
+                          return (
+                            <tr key={v.id} className="hover:bg-slate-50/70">
+                              <td className="p-2 whitespace-nowrap">{v.visit_date}</td>
+                              <td className="p-2 font-bold text-blue-700">#{v.token_number}</td>
+                              <td className="p-2">{v.doctor_name || "—"}</td>
+                              <td className="p-2 text-right">₹{opFeeVal.toFixed(0)}</td>
+                              <td className="p-2">{svcNames || "—"}</td>
+                              <td className="p-2 text-right font-bold">₹{totalBillVal.toFixed(0)}</td>
+                              <td className="p-2">
+                                {inv ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={
+                                      inv.payment_status === "Paid"
+                                        ? "bg-emerald-50 text-emerald-700 border-emerald-200 text-[10px]"
+                                        : inv.payment_status === "Partially Paid"
+                                          ? "bg-amber-50 text-amber-700 border-amber-200 text-[10px]"
+                                          : "bg-rose-50 text-rose-700 border-rose-200 text-[10px]"
+                                    }
+                                  >
+                                    {inv.payment_status}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="p-2 text-right whitespace-nowrap space-x-1">
+                                {inv && (
+                                  <>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs text-blue-700"
+                                      onClick={() =>
+                                        setViewingInvoice({
+                                          patient: historyPatient,
+                                          invoice: inv,
+                                          items: invItems,
+                                        })
+                                      }
+                                    >
+                                      View
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-7 px-2 text-xs text-[#00A86B]"
+                                      onClick={() => triggerDirectInvoicePrint(historyPatient, inv, invItems)}
+                                    >
+                                      Print Bill
+                                    </Button>
+                                  </>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-7 px-2 text-xs gap-1"
+                                  onClick={() => triggerDirectA4Print(historyPatient, v)}
+                                >
+                                  <Printer className="h-3 w-3" />
+                                  OP
+                                </Button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {pStandaloneInvoices.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="font-bold text-slate-700">Additional Services Invoices (No OP Visit)</div>
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                      {pStandaloneInvoices.map((inv) => {
+                        const invItems = itemsByInvoiceId.get(inv.id) || [];
+                        return (
+                          <div key={inv.id} className="p-2.5 flex items-center justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-slate-900">
+                                {inv.invoice_number} • {inv.invoice_date} • ₹{Number(inv.total_amount).toFixed(2)} ({inv.payment_status})
+                              </div>
+                              <div className="text-slate-500">
+                                {invItems.map((it) => it.item_name).join(" + ") || "Additional Services"}
+                              </div>
+                            </div>
+                            <div className="flex gap-1">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="h-7 text-xs text-blue-700"
+                                onClick={() => setViewingInvoice({ patient: historyPatient, invoice: inv, items: invItems })}
+                              >
+                                View
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="h-7 text-xs gap-1"
+                                onClick={() => triggerDirectInvoicePrint(historyPatient, inv, invItems)}
+                              >
+                                <Printer className="h-3 w-3 text-[#00A86B]" />
+                                Print
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setHistoryPatient(null)}>
@@ -1422,18 +2124,113 @@ function ReceptionDeskPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Hidden Direct A4 Print Portal (ONLY rendered during direct print, zero Print Preview UI) */}
-      {directPrintData && (
-        <div className="hidden print:block op-print-portal">
-          <OpFormPrintSheet
-            settings={settings}
-            logoUrl={logoUrl}
-            qrUrl={qrUrl}
-            patient={directPrintData.patient}
-            visit={directPrintData.visit}
-          />
-        </div>
-      )}
+      {/* Quick Add New Service Modal (Registration) */}
+      <Dialog open={quickSvcOpen} onOpenChange={setQuickSvcOpen}>
+        <DialogContent className="sm:max-w-sm print:hidden">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-[#0B2545]">Add New Service</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSaveQuickService} className="space-y-3 text-xs">
+            <div>
+              <Label className="text-xs font-semibold">Service Name *</Label>
+              <Input
+                value={quickSvcName}
+                onChange={(e) => setQuickSvcName(e.target.value)}
+                placeholder="e.g. Dressing, Nebulization"
+                className="mt-1 text-xs"
+                required
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-semibold">Service Amount (₹) *</Label>
+              <Input
+                type="number"
+                min={0}
+                step="0.01"
+                value={quickSvcAmount}
+                onChange={(e) => setQuickSvcAmount(e.target.value)}
+                placeholder="e.g. 150"
+                className="mt-1 text-xs"
+                required
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-semibold">Service Description (Optional)</Label>
+              <Input
+                value={quickSvcDesc}
+                onChange={(e) => setQuickSvcDesc(e.target.value)}
+                placeholder="Optional test or service notes..."
+                className="mt-1 text-xs"
+              />
+            </div>
+            <DialogFooter className="gap-2 pt-2">
+              <Button type="button" variant="outline" size="sm" onClick={() => setQuickSvcOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" className="bg-blue-600 text-white" disabled={savingQuickSvc}>
+                {savingQuickSvc ? "Saving..." : "Save Service"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* View Invoice Details Modal */}
+      <Dialog open={Boolean(viewingInvoice)} onOpenChange={(open) => !open && setViewingInvoice(null)}>
+        <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto print:hidden">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold text-[#0B2545]">
+              Invoice {viewingInvoice?.invoice.invoice_number}
+            </DialogTitle>
+          </DialogHeader>
+          {viewingInvoice && (
+            <div className="space-y-3 text-xs">
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 grid grid-cols-2 gap-2">
+                <div><span className="text-slate-500">Patient:</span> <strong>{viewingInvoice.patient.patient_name}</strong></div>
+                <div><span className="text-slate-500">UHID:</span> <strong className="font-mono">{viewingInvoice.patient.uhid}</strong></div>
+                <div><span className="text-slate-500">Date:</span> <strong>{viewingInvoice.invoice.invoice_date}</strong></div>
+                <div><span className="text-slate-500">Token:</span> <strong>{viewingInvoice.invoice.token_number ? `#${viewingInvoice.invoice.token_number}` : "—"}</strong></div>
+              </div>
+              <div className="border border-slate-200 rounded-lg divide-y divide-slate-100">
+                {viewingInvoice.items.map((it) => (
+                  <div key={it.id} className="p-2.5 flex justify-between">
+                    <span>{it.item_name} (x{it.quantity})</span>
+                    <strong>₹{Number(it.line_total).toFixed(2)}</strong>
+                  </div>
+                ))}
+              </div>
+              <div className="p-3 rounded-lg bg-blue-50/50 border border-blue-200 space-y-1">
+                <div className="flex justify-between"><span>Total Amount</span><strong>₹{Number(viewingInvoice.invoice.total_amount).toFixed(2)}</strong></div>
+                <div className="flex justify-between"><span>Payment Mode</span><strong>{viewingInvoice.invoice.payment_mode}</strong></div>
+                <div className="flex justify-between"><span>Paid (Cash: ₹{Number(viewingInvoice.invoice.cash_amount).toFixed(2)} | Online: ₹{Number(viewingInvoice.invoice.online_amount).toFixed(2)})</span><strong className="text-emerald-700">₹{Number(viewingInvoice.invoice.paid_amount).toFixed(2)}</strong></div>
+                <div className="flex justify-between"><span>Balance</span><strong className="text-rose-600">₹{Number(viewingInvoice.invoice.balance_amount).toFixed(2)}</strong></div>
+              </div>
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button variant="outline" size="sm" onClick={() => setViewingInvoice(null)}>
+              Close
+            </Button>
+            {viewingInvoice && (
+              <Button
+                size="sm"
+                className="bg-[#00A86B] hover:bg-[#00945E] text-white gap-1.5"
+                onClick={() =>
+                  triggerDirectInvoicePrint(
+                    viewingInvoice.patient,
+                    viewingInvoice.invoice,
+                    viewingInvoice.items
+                  )
+                }
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print Invoice
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
     </div>
   );
 }

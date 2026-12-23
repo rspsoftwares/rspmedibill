@@ -12,6 +12,20 @@
 import { supabase } from "@/lib/supabase";
 import { sb_shopUserLogin } from "@/lib/employee-auth-supabase";
 
+async function extractEdgeFunctionError(error: any, fallback: string): Promise<string> {
+  try {
+    if (error?.context && typeof error.context.json === "function") {
+      const body = await error.context.json().catch(() => null);
+      if (body?.error && typeof body.error === "string") {
+        return body.error;
+      }
+    }
+  } catch {
+    // ignore context parsing failure
+  }
+  return error?.message || fallback;
+}
+
 export interface ProvisionShopAdminResult {
   success: boolean;
   credentials?: {
@@ -22,6 +36,8 @@ export interface ProvisionShopAdminResult {
     internal_email: string;
     temp_password: string;
     must_change_password: boolean;
+    product_edition_id?: string;
+    business_type_id?: string;
   };
   error?: string;
   message?: string;
@@ -200,6 +216,9 @@ export async function sb_provisionShopAdmin(
         phone?: string;
         admin_name?: string;
         temporary_password?: string;
+        business_type_id?: string;
+        product_edition_id?: string;
+        company_id?: string;
       }
 ): Promise<ProvisionShopAdminResult> {
   try {
@@ -223,9 +242,10 @@ export async function sb_provisionShopAdmin(
     });
 
     if (error) {
+      const realError = await extractEdgeFunctionError(error, "Failed to provision Shop Admin account.");
       return {
         success: false,
-        error: error.message || "Failed to provision Shop Admin account.",
+        error: realError,
       };
     }
 
@@ -268,9 +288,10 @@ export async function sb_adminResetShopAdminPassword(
     });
 
     if (error) {
+      const realError = await extractEdgeFunctionError(error, "Failed to reset Shop Admin password.");
       return {
         success: false,
-        error: error.message || "Failed to reset Shop Admin password.",
+        error: realError,
       };
     }
 

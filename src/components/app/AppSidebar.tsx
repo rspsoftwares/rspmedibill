@@ -115,6 +115,8 @@ export const ALL_NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, cap: "dashboard" as const, feat: "dashboard" as const },
   { to: "/", label: "Billing / POS", icon: Receipt, highlight: true, f2: true, cap: "billing" as const, feat: "billing" as const },
   { to: "/reception-desk", label: "Reception Desk", icon: ClipboardList, cap: "billing" as const, feat: "billing" as const },
+  { to: "/supplier", label: "supplier", icon: ClipboardList, cap: "billing" as const, feat: "billing" as const },
+
   ...NAV_GROUPS.flatMap((g) => g.items.filter((i) => i.to)).map((i) => ({
     to: i.to!,
     label: i.label,

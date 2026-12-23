@@ -21,9 +21,14 @@ function injectPrintToolbar(html: string, autoPrint = false): string {
       <button onclick="window.close()" style="background:#334155;color:#fff;border:none;padding:6px 12px;border-radius:6px;cursor:pointer;">Close</button>
     </div>
   </div>`;
-  const withBar = html.replace("<body>", `<body>${toolbar}`);
+  const withBar = /<body([^>]*)>/i.test(html)
+    ? html.replace(/<body([^>]*)>/i, `<body$1>${toolbar}`)
+    : `${toolbar}${html}`;
   if (autoPrint && !withBar.includes("window.print()")) {
-    return withBar.replace("</body>", `<script>window.onload=function(){setTimeout(function(){window.print();},280);}</script></body>`);
+    return withBar.replace(
+      "</body>",
+      `<script>(function(){function doPrint(){setTimeout(function(){window.focus();window.print();},250);}if(document.readyState==="complete"){doPrint();}else{window.addEventListener("load",doPrint);}})();</script></body>`
+    );
   }
   return withBar;
 }
@@ -758,8 +763,12 @@ export async function printInvoiceWithAutoShare(params: {
   tenantId: string;
   config?: InvoiceTemplateConfig;
   previewOnly?: boolean;
-}) {
+}): Promise<{ ok: boolean; error?: string }> {
   const { sale, printer, medicines, tenantId, previewOnly } = params;
+  if (!sale || !Array.isArray(sale.items) || sale.items.length === 0) {
+    return { ok: false, error: "Invoice data is incomplete or has no items." };
+  }
+
   const cfg = params.config ?? mergeInvoiceConfig(printer.invoiceConfig, printer);
   const isThermal = cfg.paperSize === "80mm" || cfg.paperSize === "58mm";
   const isLandscape = cfg.paperSize === "A4_LANDSCAPE" || cfg.paperSize === "A5_LANDSCAPE";
@@ -771,40 +780,75 @@ export async function printInvoiceWithAutoShare(params: {
     `width=${isThermal ? 420 : isLandscape ? 1150 : 920},height=${isThermal ? 680 : 760}`
   );
 
-  if (win) {
-    win.document.open();
-    win.document.write(
-      `<!DOCTYPE html><html><body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#334155;">Preparing invoice ${sale.id}…</body></html>`
-    );
-    win.document.close();
+  if (win && win.document?.body) {
+    win.document.body.innerHTML = `<div style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;color:#334155;">Preparing invoice ${escape(sale.id)}…</div>`;
   }
 
   if (cfg.enableDownloadQr && !downloadUrl && tenantId) {
     try {
-      const created = await createInvoiceShareLink({
+      const sharePromise = createInvoiceShareLink({
         tenantId,
         sale,
         printer,
         config: cfg,
         medicines,
       });
-      downloadUrl = created.shareUrl;
+      const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000));
+      const created = await Promise.race([sharePromise, timeoutPromise]);
+      downloadUrl = created ? created.shareUrl : null;
     } catch {
       downloadUrl = null;
     }
   }
 
-  const html = buildInvoiceDocumentHTML(
-    { sale, printer, medicines, config: cfg, downloadUrl },
-    { autoPrintScript: !previewOnly }
-  );
+  const copies = Math.max(1, Math.min(5, Number(printer.copies || 1)));
+  const entries = Array.from({ length: copies }, () => ({
+    sale,
+    printer,
+    medicines,
+    config: cfg,
+    downloadUrl,
+  }));
+
+  let html = "";
+  try {
+    html =
+      copies > 1
+        ? buildBulkInvoicesDocumentHTML(entries, { autoPrintScript: !previewOnly })
+        : buildInvoiceDocumentHTML(entries[0], { autoPrintScript: !previewOnly });
+  } catch (err: any) {
+    const msg = err?.message || "Failed to generate invoice HTML.";
+    if (win && !win.closed) {
+      win.close();
+    }
+    return { ok: false, error: msg };
+  }
+
+  if (!html || !html.trim()) {
+    if (win && !win.closed) {
+      win.close();
+    }
+    return { ok: false, error: "Generated invoice HTML was empty." };
+  }
 
   if (win && !win.closed) {
     const finalHtml = injectPrintToolbar(html, !previewOnly);
     win.document.open();
     win.document.write(finalHtml);
     win.document.close();
-    return;
+    if (!previewOnly) {
+      setTimeout(() => {
+        try {
+          if (!win.closed) {
+            win.focus();
+            win.print();
+          }
+        } catch {
+          // toolbar button remains available
+        }
+      }, 350);
+    }
+    return { ok: true };
   }
 
   openPrintHtml(html, {
@@ -813,4 +857,5 @@ export async function printInvoiceWithAutoShare(params: {
     showToolbar: true,
     autoPrint: !previewOnly,
   });
+  return { ok: true };
 }

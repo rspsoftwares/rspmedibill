@@ -147,6 +147,12 @@ function LoginPage() {
       createdAt: new Date().toISOString(),
       businessTypeId: resolvedBusinessType,
       productEditionId: resolvedEdition,
+      planId: (user as any).plan_id || matchedLocalTenant?.planId,
+      subscriptionStatus: (user as any).subscription_status || (user as any).account_status || matchedLocalTenant?.subscriptionStatus,
+      subscriptionExpiresAt: (user as any).subscription_expiry_date || (user as any).demo_expiry_date || matchedLocalTenant?.subscriptionExpiresAt,
+      accountStatus: (user as any).account_status || matchedLocalTenant?.accountStatus,
+      demoExpiryDate: (user as any).demo_expiry_date || matchedLocalTenant?.demoExpiryDate,
+      featureEntitlements: (user as any).feature_entitlements || matchedLocalTenant?.featureEntitlements,
     };
 
     upsertTenantLocally(tenant);
@@ -166,6 +172,14 @@ function LoginPage() {
       businessTypeId: resolvedBusinessType,
       productEditionId: resolvedEdition,
       companyId: (user as any).company_id || matchedLocalTenant?.companyId,
+      accountStatus: (user as any).account_status,
+      demoExpiryDate: (user as any).demo_expiry_date,
+      subscriptionStatus: (user as any).subscription_status,
+      subscriptionExpiryDate: (user as any).subscription_expiry_date,
+      planId: (user as any).plan_id,
+      maxUsers: (user as any).max_users,
+      maxBranches: (user as any).max_branches,
+      featureEntitlements: (user as any).feature_entitlements,
     };
 
     (rememberSession ? localStorage : sessionStorage).setItem("rsp_auth_user", JSON.stringify(authUser));

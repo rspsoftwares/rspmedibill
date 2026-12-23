@@ -25,6 +25,14 @@ export type AuthUser = {
   supplierRole?: "supplier_owner" | "branch_manager" | "accountant" | "staff";
   companyId?: string;
   branchId?: string;
+  accountStatus?: "demo" | "active";
+  demoExpiryDate?: string;
+  subscriptionStatus?: string;
+  subscriptionExpiryDate?: string;
+  planId?: string;
+  maxUsers?: number;
+  maxBranches?: number;
+  featureEntitlements?: Record<string, boolean>;
 };
 
 const KEY = "rsp_auth_user";

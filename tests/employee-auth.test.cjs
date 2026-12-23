@@ -1272,3 +1272,14 @@ test("12. Role-Based Login Separation, Reset Invalidation & One-Time Password Li
   assert.equal(loginWithTemp2.status, 200);
   assert.equal(loginWithTemp2.user.must_change_password, true, "Must require password change again after second reset");
 });
+
+test("shop-user-login reads Retailer edition attribution from profiles and supported tenant fields", () => {
+  const source = fs.readFileSync(
+    path.resolve(__dirname, "../supabase/functions/shop-user-login/index.ts"),
+    "utf8",
+  );
+  assert.match(source, /\.from\("profiles"\)[\s\S]*?\.select\([^\n]*product_edition_id, business_type_id, company_id/);
+  assert.match(source, /\.from\("tenants"\)[\s\S]*?\.select\("id, name, admin_name, active, type, app_access"\)/);
+  assert.match(source, /profile\?\.product_edition_id \|\| user\.app_metadata\?\.product_edition_id \|\| "rsp_medibill"/);
+  assert.doesNotMatch(source, /tenant\.(?:business_type_id|product_edition_id)/);
+});
